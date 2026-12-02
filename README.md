@@ -14,6 +14,7 @@
 | 3 连续批处理 | 代码与 CPU 测试完成，待在 GPU 上验收 | `scheduler/` + `engine/engine.py` + `llm/` + `scripts/generate_continuous.py` |
 | 4 分块预填充 | 代码与 CPU 测试完成，待在 GPU 上验收 | `scheduler/prefill.py` + `--max-prefill-length` + `--sched-policy` |
 | 5 前缀缓存 | 代码与 CPU 测试完成，待在 GPU 上验收 | `kvcache/radix_cache.py` + `--cache-type radix` |
+| 6 服务化 | 代码与 CPU 测试完成，待在 GPU 上验收 | `message/` + `tokenizer/` + `server/` + `scheduler/io.py` + `python -m minisgl` |
 
 ## 环境要求
 
@@ -252,12 +253,52 @@ done
 
 `--bench-shared-prefix N` 让所有 bench 请求共享 N 个 token 的前缀；配合 `--max-prefill-length` 小于前缀长度，可确保请求逐个准入，从而观察到第二个及后续请求的 TTFT 下降。
 
+## 阶段 6：服务化（消息、ZMQ、Tokenizer/Detokenizer、API Server）
+
+阶段 6 把单进程引擎拆成 API / Tokenizer / Scheduler 三个进程，进程间用 ZMQ（`ipc://`）传控制消息，msgpack 序列化：
+
+- `message/`：`TokenizeMsg` / `UserMsg` / `DetokenizeMsg` / `AbortMsg` / `ExitMsg` 等 dataclass，tensor 只允许一维 CPU 张量；
+- `utils/mp.py`：PUSH/PULL 与 PUB/SUB 封装（含 asyncio 版本），地址由 PID 派生，避免多实例冲突；
+- `tokenizer/`：raw prompt / chat template 编码，增量 detokenize 处理不完整 UTF-8 与半个单词；
+- `scheduler/io.py`：调度器常驻循环，空闲时阻塞收消息，每个 token 通过 `result_sink` 回送 detokenizer；
+- `server/`：`python -m minisgl` 启动全部子进程，FastAPI 提供 `/v1/chat/completions`、`/generate`、`/v1/models`，支持 SSE 流式、中止与 `--shell`。
+
+```bash
+# CPU：消息序列化 / 增量 detokenize / ZMQ / frontend · tokenizer worker 联调
+pytest tests/test_message.py tests/test_tokenize.py tests/test_detokenize.py \
+       tests/test_zmq_ipc.py tests/test_frontend.py tests/test_tokenizer_worker.py \
+       tests/test_scheduler_result_hook.py tests/test_server_args.py \
+       tests/test_bench_serving.py -q
+
+# GPU：启动服务（另开终端）
+python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 16 --cache-type radix --max-running-requests 50 --port 1919
+
+# 流式 / 非流式
+curl -s -N http://127.0.0.1:1919/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"你好"}],"max_tokens":32,"stream":true}'
+curl -s http://127.0.0.1:1919/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"hello"}],"max_tokens":32}'
+
+# 20 并发压测；与离线 LLM.generate 逐 prompt 对比；写入 log.md 阶段 6
+python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
+    --num-requests 20 --concurrency 20 --input-len 256 --output-len 32 \
+    --append-log --log-stage 6
+python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
+    --offline-model Qwen/Qwen3-0.6B --device cuda:1 --max-tokens 16 \
+    --limit 20 --concurrency 20 --append-log --log-stage 6
+```
+
+`--num-tokenizer N` 启动 N 个独立 tokenizer 进程（默认 0 表示与 detokenizer 共用进程）；`--shell` 进入带历史与 `/reset` 的交互模式。Ctrl+C 会通过 `ExitMsg` 让所有子进程优雅退出。
+
 ## 采样语义（后续所有阶段复用）
 
 - 每条请求最多生成 `max_tokens` 个 token；
 - 生成的 token 等于 `eos_token_id` 时**不输出该 token**并停止（`stop_reason="eos"`）；
 - `ignore_eos=True` 时忽略 EOS，生成满 `max_tokens`（benchmark 使用此模式保证长度固定）；
-- prompt 统一使用 raw token ids，`add_special_tokens=False`，阶段 6 之前不套 chat template。
+- prompt 统一使用 raw token ids，`add_special_tokens=False`；阶段 6 起 `/v1/chat/completions` 的 `messages` 会套 chat template，`prompt` / `/generate` 仍是 raw prompt。
 
 ## 目录结构
 
@@ -268,14 +309,20 @@ python/minisgl/          # 自己的引擎实现
   models/                # 配置、Llama/Qwen3、safetensors 权重加载
   kvcache/               # KV 池（MHA）、前缀缓存接口、naive / radix 前缀缓存
   attention/             # attention backend 接口与 torch 参考实现
-  scheduler/             # 连续批处理：prefill/decode 管理、页分配、主循环
+  scheduler/             # 连续批处理：prefill/decode 管理、页分配、主循环、ZMQ I/O
   engine/                # Engine（forward_batch）、采样器、naive 生成循环
   llm/                   # 离线 LLM.generate() 接口
+  message/               # 进程间消息 dataclass + msgpack 序列化
+  tokenizer/             # tokenize / 增量 detokenize worker
+  server/                # CLI、进程启动、FastAPI 前端
+  utils/                 # 日志、Tokenizer 加载、ZMQ 封装
   env.py                 # MINISGL_* 环境变量开关
 scripts/
   generate_naive.py      # 阶段 1 生成/对比/序列长度 benchmark
   generate_paged.py      # 阶段 2 paged 批量生成/对比/batch·长度 benchmark
   generate_continuous.py # 阶段 3–5 连续批处理 / 分块预填充 / 前缀缓存生成与压测
+  bench_serving.py       # 阶段 6 服务端并发压测（TTFT / ITL / 吞吐）
+  compare_serving.py     # 阶段 6 服务端与离线 LLM.generate 一致性对比
 tools/
   reference_hf.py        # 黄金基线：greedy 生成 + logits
   compare.py             # 与基线对比（token 精确 / logits 容差）
@@ -302,6 +349,15 @@ tests/
   test_continuous_generation.py # 阶段 3 GPU 验收
   test_chunked_prefill.py # 分块预填充语义（CPU）
   test_radix_cache.py    # 前缀缓存匹配/分裂/淘汰与 cache on/off（CPU）
+  test_message.py        # 阶段 6 消息序列化往返（CPU）
+  test_tokenize.py       # raw prompt / chat template 编码（CPU）
+  test_detokenize.py     # 增量 detokenize 与不完整 UTF-8（CPU）
+  test_zmq_ipc.py        # ZMQ PUSH/PULL、PUB/SUB（CPU）
+  test_frontend.py       # API 前端与假后端联调（CPU）
+  test_tokenizer_worker.py # tokenizer worker 主循环（CPU）
+  test_scheduler_result_hook.py # result_sink / retain_states / 消息入口（CPU）
+  test_server_args.py    # 服务端参数与 ZMQ 地址归属（CPU）
+  test_bench_serving.py  # 压测脚本工具函数（CPU）
   test_model_dir.py      # 模型下载目录解析（CPU）
   test_memory.py         # 显存统计绑定设备（CPU）
 experiments/log.md       # 实验记录

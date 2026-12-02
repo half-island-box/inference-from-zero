@@ -31,6 +31,7 @@ def _compare_key(key: torch.Tensor, other: torch.Tensor) -> int:
     return int(diff.nonzero()[0].item())
 
 
+# radix树节点
 class RadixTreeNode:
     _counter = 0
 

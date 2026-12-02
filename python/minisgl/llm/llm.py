@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, cast
 
 import torch
@@ -52,6 +53,8 @@ class LLM:
         tokenizer: Any = None,
         record_prefill_logits: bool = False,
         sched_policy: str = "prefill_first",
+        result_sink: Callable[[list[tuple[int, int, bool, bool]]], None] | None = None,
+        retain_states: bool = True,
     ) -> None:
         self.device = torch.device(device)
         self.dtype = dtype
@@ -103,6 +106,8 @@ class LLM:
             eos_token_id=eos_token_id,
             record_prefill_logits=record_prefill_logits,
             sched_policy=sched_policy,
+            result_sink=result_sink,
+            retain_states=retain_states,
         )
         self.model_path = path
 

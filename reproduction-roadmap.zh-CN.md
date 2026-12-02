@@ -1050,7 +1050,8 @@ pytest -q -m "not gpu"
 for ps in 1 4 8; do
   python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B \
       --page-size $ps --cache-type radix --warmup 1 \
-      --output out/radix_ps$ps/Qwen__Qwen3-0.6B
+      --output out/radix_ps$ps/Qwen__Qwen3-0.6B \
+      --device cuda:1
   python tools/compare.py --baseline out/golden/Qwen__Qwen3-0.6B/golden.json \
                           --actual out/radix_ps$ps/Qwen__Qwen3-0.6B/golden.json
 done
@@ -1061,7 +1062,7 @@ for cache in naive radix; do
       --page-size 16 --max-prefill-length 2048 --cache-type $cache \
       --bench-num-requests 8 --bench-shared-prefix 4096 --bench-input-len 64 \
       --bench-output-len 16 --warmup 1 --append-log --log-stage 5 \
-      --log-note "阶段 5 4k 共享前缀 cache=$cache"
+      --log-note "阶段 5 4k 共享前缀 cache=$cache" --device cuda:1
 done
 
 # 3. GPU：小显存触发淘汰，输出正确且完整性检查通过
@@ -1069,7 +1070,7 @@ python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B \
     --page-size 16 --num-pages 256 --cache-type radix \
     --bench-num-requests 200 --bench-input-len 512 --bench-mixed \
     --bench-output-len 32 --warmup 1 --append-log --log-stage 5 \
-    --log-note "阶段 5 小显存压力淘汰"
+    --log-note "阶段 5 小显存压力淘汰" --device cuda:1
 ```
 
 **常见坑**
@@ -1167,6 +1168,86 @@ API Server ──ZMQ──▶ Tokenizer ──ZMQ──▶ Scheduler (rank 0)
 - 流式输出把已发送的文本重复发送。
 - chat template 与 raw prompt 混用。
 - 子进程异常退出后主进程挂起；需要 ack 与超时。
+
+**阶段架构图**
+
+```mermaid
+flowchart LR
+    subgraph API["API Server 进程（uvicorn）"]
+        HTTP["FastAPI<br/>/v1/chat/completions · /generate · /v1/models"]
+        FM["FrontendManager<br/>uid → list[UserReply] + asyncio.Event"]
+        HTTP --> FM
+    end
+
+    subgraph TOK["Tokenizer / Detokenizer 进程"]
+        TM["TokenizeManager<br/>raw prompt / chat template"]
+        DM["DetokenizeManager<br/>read/surr/sent_offset 增量输出"]
+    end
+
+    subgraph SCH["Scheduler 进程（独占 GPU）"]
+        IO["SchedulerIO<br/>PULL backend · PUSH detokenizer"]
+        S["Scheduler.step()<br/>handle_message → 组 batch → forward"]
+        E["Engine + KVCache + Sampler"]
+        IO --> S --> E
+        S -- "result_sink(uid, token, finished)" --> IO
+    end
+
+    FM -- "PUSH TokenizeMsg / AbortMsg / ExitMsg<br/>ipc:///tmp/minisgl_4" --> TM
+    TM -- "PUSH UserMsg / AbortBackendMsg / ExitMsg<br/>ipc:///tmp/minisgl_0" --> IO
+    IO -- "PUSH DetokenizeMsg<br/>ipc:///tmp/minisgl_1" --> DM
+    DM -- "PUSH UserReply<br/>ipc:///tmp/minisgl_3" --> FM
+
+    note["共享模式（num_tokenizer=0）：tokenizer 进程同时 bind<br/>minisgl_1，frontend/scheduler 都写同一地址；<br/>独立模式：frontend 独占 bind minisgl_4，scheduler bind minisgl_1"]
+```
+
+> 本仓库把 ZMQ 封装放在 `utils/mp.py`（`ZmqPushQueue` / `ZmqPullQueue` / `ZmqPubQueue` / `ZmqSubQueue` 及 asyncio 版本），PUB/SUB 预留给阶段 8 的 TP rank 广播。消息序列化在 `message/utils.py`：dataclass 用 `__type__` 标记，tensor 只允许一维 CPU 张量。
+
+**测试命令**
+
+```bash
+# 0. CPU：消息序列化 / tokenize / 增量 detokenize / ZMQ 往返 /
+#    frontend 与 tokenizer worker 联调 / scheduler 回调 / 参数解析 / 压测工具
+pytest tests/test_message.py tests/test_tokenize.py tests/test_detokenize.py \
+       tests/test_zmq_ipc.py tests/test_frontend.py tests/test_tokenizer_worker.py \
+       tests/test_scheduler_result_hook.py tests/test_server_args.py \
+       tests/test_bench_serving.py -q
+
+# 1. GPU：启动 OpenAI 兼容服务（另一个终端）
+python -m minisgl --model Qwen/Qwen3-0.6B --model-source modelscope \
+    --device cuda:1 --page-size 16 --cache-type radix \
+    --max-running-requests 50 --max-extend-length 8192 --port 1919
+
+# 2. 流式 / 非流式 / 中文与 emoji
+curl -s -N http://127.0.0.1:1919/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen/Qwen3-0.6B","messages":[{"role":"user","content":"你好"}],"max_tokens":32,"stream":true}'
+curl -s http://127.0.0.1:1919/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"Qwen/Qwen3-0.6B","messages":[{"role":"user","content":"hello"}],"max_tokens":32}'
+curl -s -N http://127.0.0.1:1919/generate \
+  -H 'Content-Type: application/json' -d '{"prompt":"你好","max_tokens":16}'
+
+# 3. 20 并发 + 记录 TTFT / ITL / 吞吐（写入 log.md 阶段 6）
+python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
+    --model Qwen/Qwen3-0.6B --num-requests 20 --concurrency 20 \
+    --input-len 256 --output-len 32 --append-log --log-stage 6 \
+    --log-note "阶段 6 服务化基线"
+
+# 4. 服务端输出与离线 LLM.generate 对比（20 条固定 prompt，greedy）
+python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
+    --offline-model Qwen/Qwen3-0.6B --device cuda:1 --max-tokens 16 \
+    --limit 20 --concurrency 20 --append-log --log-stage 6 \
+    --log-note "阶段 6 服务端一致性"
+
+# 5. 客户端中途断开：Ctrl+C 终止 curl 后继续发请求，服务应正常响应
+curl -s -N http://127.0.0.1:1919/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"写一篇长文"}],"max_tokens":512,"stream":true}'
+# （按 Ctrl+C 中断 curl，然后再发上一条非流式请求）
+
+# 6. 优雅退出：Ctrl+C 后无残留子进程
+pgrep -f "minisgl.*Qwen3-0.6B" || echo "no zombies"
+```
 
 **阶段结束时的反思**
 

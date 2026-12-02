@@ -23,7 +23,7 @@ class GenerationStats:
     decode_ms: list[float] = field(default_factory=list)
 
     @property
-    def mean_decode_ms(self) -> float | None: # 平均的decode时长，
+    def mean_decode_ms(self) -> float | None:  # 平均的decode时长，
         return sum(self.decode_ms) / len(self.decode_ms) if self.decode_ms else None
 
 
@@ -73,7 +73,7 @@ def naive_generate(
     prefill_logits = last_logits
 
     while len(generated) < params.max_tokens:
-        token = int(greedy_sample(last_logits).item()) # 贪心采样logits最大的token
+        token = int(greedy_sample(last_logits).item())  # 贪心采样logits最大的token
         if not params.ignore_eos and eos_token_id is not None and token == eos_token_id:
             stop_reason = "eos"
             break
@@ -83,7 +83,7 @@ def naive_generate(
             break
 
         next_id = torch.tensor([[token]], dtype=torch.long, device=device)
-        ids = torch.cat([ids, next_id], dim=1) # input_ids拼接进最新采样的token_id
+        ids = torch.cat([ids, next_id], dim=1)  # input_ids拼接进最新采样的token_id
 
         # 进行一次decode
         _sync(device)

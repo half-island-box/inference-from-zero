@@ -157,7 +157,11 @@ def main(argv: list[str] | None = None) -> int:
                 failures.append(f"{case['id']}: tokens differ")
                 continue
             diff = float(
-                np.max(np.abs(forward_last_logits(runtime, case["input_ids"]) - logits_by_id[case["id"]]))
+                np.max(
+                    np.abs(
+                        forward_last_logits(runtime, case["input_ids"]) - logits_by_id[case["id"]]
+                    )
+                )
             )
             if diff > args.determinism_tolerance:
                 failures.append(f"{case['id']}: logits max diff {diff:.3e}")

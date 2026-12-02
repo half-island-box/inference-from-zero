@@ -14,7 +14,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 本仓库是**从零复现 mini-sglang 推理引擎**的工程，按 [reproduction-roadmap.zh-CN.md](reproduction-roadmap.zh-CN.md) 分 13 个阶段（阶段 0–12）推进。路线图是唯一的规格来源：每个阶段的目标、要实现的模块、验收标准、常见坑都在里面，动手前先读对应阶段。
 
 - **参考实现（只读）**：`/Users/bj/Coding/github/mini-sglang`（upstream `sgl-project/mini-sglang`，当前 `9a91cfa`）。其中 `docs/features.zh-CN.md`、`docs/structures.zh-CN.md`、`docs/reproduction-roadmap.zh-CN.md` 是本地未提交的中文文档。
-- **当前状态**：阶段 0 脚手架完成；阶段 1 最小生成器、阶段 2（`nn.Module`、KV Cache、批量前向、Paged Attention）、阶段 3（连续批处理、每请求采样、离线 LLM）、阶段 4（chunked prefill、`--sched-policy`）、阶段 5（radix 前缀缓存、`--cache-type`）的代码与 CPU 测试完成。阶段 1–5 的 GPU 验收仍需在 GPU 主机上运行黄金基线对比与压测。
+- **当前状态**：阶段 0 脚手架完成；阶段 1 最小生成器、阶段 2（`nn.Module`、KV Cache、批量前向、Paged Attention）、阶段 3（连续批处理、每请求采样、离线 LLM）、阶段 4（chunked prefill、`--sched-policy`）、阶段 5（radix 前缀缓存、`--cache-type`）、阶段 6（消息、ZMQ 多进程、Tokenizer/Detokenizer、OpenAI 兼容 API、shell）的代码与 CPU 测试完成。阶段 1–6 的 GPU 验收仍需在 GPU 主机上运行黄金基线对比与压测。
 - 代码应写在**本仓库**；参考仓库只用于卡住后对照接口和关键函数，不要整段搬运。先自己写，再 diff。
 
 ## 运行环境
@@ -35,13 +35,19 @@ python/minisgl/          # 自己的实现，模块划分与参考实现一致
   models/                # 配置、Llama/Qwen3、safetensors 权重加载
   kvcache/               # KV 池、前缀缓存接口、naive / radix 前缀缓存
   attention/             # attention backend 接口与 torch 参考实现
-  scheduler/             # 连续批处理：prefill/decode 管理、页分配、主循环
+  scheduler/             # 连续批处理：prefill/decode 管理、页分配、主循环、ZMQ I/O
   engine/                # Engine、采样器、naive 生成循环
   llm/                   # 离线 LLM.generate()
+  message/               # 进程间消息 dataclass + msgpack 序列化
+  tokenizer/             # tokenize / 增量 detokenize worker
+  server/                # CLI（args）、多进程启动（launch）、FastAPI（api_server）
+  utils/                 # 日志、Tokenizer 加载、ZMQ 封装
   env.py                 # MINISGL_* 环境变量开关
 scripts/generate_naive.py # 阶段 1：生成 / 对比 / 长度基准
 scripts/generate_paged.py # 阶段 2：paged 批量生成 / 对比 / batch·长度基准
 scripts/generate_continuous.py # 阶段 3–5：连续批处理 / 分块预填充 / 前缀缓存生成与压测
+scripts/bench_serving.py # 阶段 6：服务端并发压测（TTFT / ITL / 吞吐，支持 --append-log）
+scripts/compare_serving.py # 阶段 6：服务端与离线 LLM.generate 输出一致性对比
 tools/reference_hf.py    # 黄金基线：HF greedy 生成 + logits
 tools/compare.py         # 与黄金输出对比（token 精确 / logits 容差）
 tools/bench.py           # TTFT / ITL / 吞吐 / 峰值显存
@@ -65,6 +71,15 @@ tests/test_continuous_scheduler.py # 阶段 3 连续批处理语义（CPU）
 tests/test_continuous_generation.py # 阶段 3/4 GPU 验收
 tests/test_chunked_prefill.py  # 阶段 4 分块预填充语义（CPU）
 tests/test_radix_cache.py      # 阶段 5 前缀缓存语义与 cache on/off（CPU）
+tests/test_message.py          # 阶段 6 消息序列化往返（CPU）
+tests/test_tokenize.py         # 阶段 6 raw prompt / chat template（CPU）
+tests/test_detokenize.py       # 阶段 6 增量 detokenize（CPU）
+tests/test_zmq_ipc.py          # 阶段 6 ZMQ PUSH/PULL 与 PUB/SUB（CPU）
+tests/test_frontend.py         # 阶段 6 API 前端与假后端联调（CPU）
+tests/test_tokenizer_worker.py # 阶段 6 tokenizer worker 主循环（CPU）
+tests/test_scheduler_result_hook.py # 阶段 6 result_sink / retain_states（CPU）
+tests/test_server_args.py      # 阶段 6 服务端参数与 ZMQ 地址（CPU）
+tests/test_bench_serving.py    # 阶段 6 压测脚本工具函数（CPU）
 tests/test_model_dir.py        # 模型下载目录解析（CPU）
 tests/test_memory.py           # 显存统计绑定设备（CPU）
 experiments/log.md       # 每次实验记录
@@ -110,13 +125,28 @@ python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B \
     --page-size 16 --max-prefill-length 2048 --cache-type radix \
     --bench-num-requests 8 --bench-shared-prefix 4096 --bench-input-len 64 \
     --bench-output-len 16 --warmup 1 --append-log --log-stage 5
+# 阶段 6 服务化：OpenAI 兼容 API / shell；另开终端用 bench_serving 压测
+python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 16 --cache-type radix --max-running-requests 50 --port 1919
+python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --shell
+curl -s -N http://127.0.0.1:1919/v1/chat/completions -H 'Content-Type: application/json' \
+    -d '{"messages":[{"role":"user","content":"你好"}],"max_tokens":32,"stream":true}'
+python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
+    --num-requests 20 --concurrency 20 --input-len 256 --output-len 32 \
+    --append-log --log-stage 6
+python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
+    --offline-model Qwen/Qwen3-0.6B --device cuda:1 --max-tokens 16 \
+    --limit 20 --concurrency 20 --append-log --log-stage 6
+# 阶段 6 CPU 单测（消息 / tokenizer / ZMQ / frontend / Scheduler 回调）
+pytest tests/test_message.py tests/test_tokenize.py tests/test_detokenize.py \
+       tests/test_zmq_ipc.py tests/test_frontend.py tests/test_tokenizer_worker.py \
+       tests/test_scheduler_result_hook.py tests/test_server_args.py \
+       tests/test_bench_serving.py -q
 
 black . && ruff check . --fix && mypy python/minisgl   # 与参考仓库一致的 lint 栈
 ```
 
 新增或改动 `tools/` 的入口后同步更新本节与 [README.md](README.md)。
-
-参考仓库本身的运行方式是 `python -m minisgl --model ...`（见其 `CLAUDE.md`），**不适用于**本仓库。
 
 ## 阶段工作流（每个阶段都执行）
 

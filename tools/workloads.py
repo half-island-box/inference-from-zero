@@ -35,19 +35,16 @@ PROMPTS: list[str] = [
     "the state after every insertion.",
     "Explain why the softmax function is used at the output of a language model.",
     "Translate the following sentence into French and explain any idiom: "
-    "\"It is raining cats and dogs.\"",
-    "What is the significance of the Turing test in the philosophy of artificial "
-    "intelligence?",
+    '"It is raining cats and dogs."',
+    "What is the significance of the Turing test in the philosophy of artificial " "intelligence?",
     "Describe how a radix tree can be used to share KV cache between requests "
     "that begin with the same system prompt.",
     "Compute the derivative of f(x) = x^3 * ln(x) and simplify the result.",
-    "List three differences between TCP and UDP, with one practical example for "
-    "each.",
+    "List three differences between TCP and UDP, with one practical example for " "each.",
     "Explain the concept of continuous batching in LLM serving and why it "
     "improves GPU utilization.",
     "用中文写一段 50 字左右的介绍，说明什么是张量并行。",
-    "What happens, step by step, when you type a URL into a browser and press "
-    "Enter?",
+    "What happens, step by step, when you type a URL into a browser and press " "Enter?",
     "Write a short haiku about autumn leaves, then explain the imagery you used.",
 ]
 
@@ -66,7 +63,7 @@ class Load:
     name: str
     input_lens: tuple[int, ...]
     output_lens: tuple[int, ...]
-    shared_prefix: int = 0 # 所有请求共享的前缀token数量
+    shared_prefix: int = 0  # 所有请求共享的前缀token数量
     description: str = ""
 
     @property
@@ -133,7 +130,7 @@ def make_input_ids(
     ``(load, seed)`` 总是生成同一份负载。每个请求的前 ``shared_prefix`` 个
     token 完全相同。
     """
-    lo, hi = token_range # 词表范围
+    lo, hi = token_range  # 词表范围
     if lo < 0 or hi > vocab_size or lo >= hi:
         raise ValueError(f"invalid token_range {token_range} for vocab_size {vocab_size}")
 
@@ -148,6 +145,7 @@ def make_input_ids(
         ids.extend(rng.randrange(lo, hi) for _ in range(input_len - len(ids)))
         out.append(ids)
     return out
+
 
 # 拿到某一组负载数据
 def get_load(name: str) -> Load:

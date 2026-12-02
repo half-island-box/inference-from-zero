@@ -140,7 +140,7 @@ class PrefillManager:
 
         adder = PrefillAdder(
             token_budget=self.max_extend_tokens,
-            reserved_size=self.decode_manager.inflight_tokens,
+            reserved_size=self.decode_manager.inflight_tokens,  # 给正在decode的请求预留
             cache_manager=self.cache_manager,
             table_manager=self.table_manager,
             max_seq_len=self.max_seq_len,

@@ -15,7 +15,7 @@ class EngineConfig:
     device: str = "cuda"
     max_running_req: int = 256
     page_size: int = 1
-    memory_ratio: float = 0.9 # 显存占用
+    memory_ratio: float = 0.9  # 显存占用
     max_seq_len_override: int | None = None
     num_page_override: int | None = None
     attention_backend: str = "torch"

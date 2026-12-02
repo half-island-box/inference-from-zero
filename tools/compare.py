@@ -23,6 +23,7 @@ import numpy as np
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+
 # 封装一次运行结果和基线的对比
 @dataclass
 class Comparison:
@@ -102,7 +103,11 @@ def compare(
             if a.shape != b.shape:
                 result.logit_shape_mismatches.append(case_id)
                 continue
-            diff = float(np.max(np.abs(a.astype(np.float64) - b.astype(np.float64)))) if a.size else 0.0
+            diff = (
+                float(np.max(np.abs(a.astype(np.float64) - b.astype(np.float64))))
+                if a.size
+                else 0.0
+            )
             result.max_logit_diff = max(result.max_logit_diff, diff)
             result.logits_checked += 1
             if diff > tolerance:
@@ -151,9 +156,15 @@ def format_report(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--baseline", type=Path, required=True, help="golden.json to compare against")
-    parser.add_argument("--actual", type=Path, required=True, help="golden.json produced by the run")
-    parser.add_argument("--tolerance", type=float, default=1e-2, help="logits max_abs_diff tolerance")
+    parser.add_argument(
+        "--baseline", type=Path, required=True, help="golden.json to compare against"
+    )
+    parser.add_argument(
+        "--actual", type=Path, required=True, help="golden.json produced by the run"
+    )
+    parser.add_argument(
+        "--tolerance", type=float, default=1e-2, help="logits max_abs_diff tolerance"
+    )
     parser.add_argument("--skip-logits", action="store_true", help="only compare tokens")
     args = parser.parse_args(argv)
 

@@ -13,6 +13,11 @@ dependencies = [
     "torch>=2.4",
     "transformers>=4.56.0,<=4.57.3",
     "numpy",
+    # 阶段 6：多进程服务化
+    "pyzmq>=25.0",
+    "msgpack>=1.0",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
 ]
 
 [project.optional-dependencies]
@@ -50,7 +55,14 @@ disallow_untyped_defs = false
 warn_unreachable = true
 
 [[tool.mypy.overrides]]
-module = ["torch.*", "transformers.*", "modelscope.*", "safetensors.*", "huggingface_hub.*"]
+module = [
+    "torch.*",
+    "transformers.*",
+    "modelscope.*",
+    "safetensors.*",
+    "huggingface_hub.*",
+    "msgpack.*",
+]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

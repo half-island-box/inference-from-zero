@@ -4,6 +4,34 @@
 
 `python tools/bench.py ... --append-log --log-stage N`（N 为 0–12 任一阶段编号）会自动生成本模板中的大部分字段并插入对应阶段小节；阶段 1 的 `scripts/generate_naive.py` 也支持同样的 `--append-log`。「结论 / 下一步」用 `--log-note` 填写，也可事后手改。
 
+## 五阶段指标总览（阶段 1–5）
+
+> 阶段 0 是 HF 黄金基线（short_32：TTFT p50 68.62 ms、ITL p50 34.96 ms、28.89 tok/s），不计入下表。各阶段负载与硬件并不统一——阶段 1 为 A10 + torch 2.3.1，阶段 0/2–5 为 RTX 3090 + torch 2.11——因此**跨阶段只看趋势，同阶段内的 on/off 对比才是严格结论**。
+
+| 阶段 | 代表实验 | 负载（请求数 × 输入/输出） | TTFT p50 (ms) | ITL p50 / p99 (ms) | 吞吐 (tok/s) | 峰值显存 (GB) | 同负载对比 / 备注 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | naive 生成（无 KV Cache） | 20 × – / 32 | —（prefill 27.51） | 21.66（单步 decode 均值） / — | — | 1.25 | 每步重算全序列；L=2048 时单步 decode 76.47 ms |
+| 2 | paged KV + 批量前向，batch=8 | 8 × 256 / 32 | — | 78.85（decode 均值） / — | — | 0.00\* | batch 1→8：decode 43.77→78.85 ms（1.80×），prefill 52.02→94.77 ms |
+| 3 | 连续批处理，串行对照 | 200 × ≤256 / 32 | 41.54 | 40.21 / 54.08 | 23.71 | 0.00\* | 串行基线，wall 269.98 s |
+| 3 | 连续批处理，并发 | 200 × ≤256 / 32 | 15071.76 | 291.05 / 378.64 | 166.64 | 0.00\* | wall 38.41 s，相对串行 **7.03×**；TTFT 含排队时间 |
+| 3 | 连续批处理，1000 请求并发（3 次） | 1000 × ≤128 / 16 | 43787.99–47702.35 | 281.72–308.72 / 332.76–384.82 | 160.09–175.08 | 0.00\* | wall 91.39–99.95 s，吞吐稳定 |
+| 4 | chunked prefill，chunk=512 | 16 × ≤4096 / 32 | 4397.99 | 111.83 / 147.14 | 48.70 | 4.21 | chunk 基准，wall 10.51 s |
+| 4 | chunked prefill，chunk=2048 | 同上 | 2086.32 | 82.10 / 252.49 | 63.18 | 4.68 | wall 8.10 s（1.30×） |
+| 4 | chunked prefill，chunk=8192 | 同上 | 1218.54 | 87.76 / 667.87 | 68.49 | 6.56 | wall 7.48 s（1.41×），p99 抖动与显存上升 |
+| 4 | 32k 长 prompt + 8 并发 decode，chunk=2048 | 9 × 32768+64 / 8 | 7744.26 | 97.67 / 348.75 | 8.49 | 15.41 | wall 8.48 s；分块避免 32k prefill OOM |
+| 5 | 4k 共享前缀，naive | 8 × 4160 / 16 | 1263.95 | 75.88 / 1578.22 | 38.56 | 23.17 | 对照组，wall 3.32 s |
+| 5 | 4k 共享前缀，radix | 8 × 4160 / 16 | 672.92 | 75.34 / 141.79 | 68.29 | 23.17 | wall 1.87 s（1.78×）；TTFT 1.88×↓、吞吐 1.77×↑、ITL p99 11.1×↓ |
+| 5 | 小显存淘汰（num_pages=256） | 200 × ≤512 / 32 | 22822.15 | 114.47 / 136.62 | 133.65 | 2.81 | 显存压力下触发 LRU 淘汰，输出与完整性检查通过 |
+
+\* 阶段 2/3 的峰值显存原记录为 `0.00`，疑似统计未生效，不代表真实占用。
+
+### 趋势结论
+
+- **阶段 1 → 2（KV Cache）**：阶段 1 每步重算全序列，L=2048 时单步 decode 76.47 ms；阶段 2 引入 KV Cache 后，L=128–1024 的单步 decode 稳定在 41–45 ms。两阶段硬件不同，绝对值不可直接比较。
+- **阶段 3（连续批处理）**：200 请求并发相对串行 7.03×，1000 请求吞吐稳定在 160–175 tok/s；并发 TTFT 包含排队时间，不能与单请求基线直接对比。
+- **阶段 4（chunked prefill）**：chunk 512→2048→8192，TTFT p50 4.40→2.09→1.22 s、吞吐 48.70→63.18→68.49 tok/s，代价是 ITL p99（147→668 ms）与峰值显存（4.21→6.56 GB）上升；32k prompt 必须依赖分块。
+- **阶段 5（前缀缓存）**：4k 共享前缀下 radix 相对 naive 的 TTFT 降低 1.88×、吞吐提升 1.77×；ITL p50 几乎不变（75.88→75.34 ms，decode 本身没有变化），但 ITL p99 从 1578 ms 降到 142 ms；小显存下能通过淘汰维持运行。
+
 ## 记录模板
 
 ```markdown
@@ -20,52 +48,10 @@
 
 ## 阶段 0：环境与黄金基线
 
-### 待填 — 黄金基线生成
-
-- commit:
-- GPU / 驱动 / torch / transformers:
-- 模型 / dtype: `Qwen/Qwen3-0.6B` / bf16
-- 配置: `--max-tokens 32`，20 条固定 prompt
-- 可复现性: 连续两次 `--check-determinism` 结果
-- 结果: prefill 耗时 / 单步 decode 耗时 / 峰值显存
-- 结论:
-
-### 阶段 0 基线（batch=1，串行）
-
-| 负载 | 请求数 | 输入长度 | 输出长度 | TTFT p50 (ms) | ITL p50 (ms) | ITL p99 (ms) | tok/s | 峰值显存 (GB) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| short_32 | 1 | 32 | 32 | | | | | |
-| medium_512x8 | 8 | 512 | 64 | | | | | |
-| long_8k | 1 | 8192 | 32 | | | | | |
-| long_32k | 1 | 32768 | 16 | | | | | |
-| shared_prefix_4k | 2 | 4352 | 32 | | | | | |
-| burst_32 | 32 | 128 | 32 | | | | | |
-| mixed_lengths | 8 | 32–4096 | 16–128 | | | | | |
-
-### 2026-11-20 — bench: short_32, medium_512x8, long_8k, long_32k, shared_prefix_4k, burst_32, mixed_lengths （阶段 0）
-
-- commit: 7ed6b5d
-- GPU / 驱动 / torch / transformers: NVIDIA A10 / driver 550.54.15 / torch 2.3.1+cu121 / transformers 4.55.4
-- 模型 / dtype: `Qwen/Qwen3-0.6B` / bfloat16（modelscope）
-- 配置: backend=hf, seed=0, warmup=1
-- 负载: short_32, medium_512x8, long_8k, long_32k, shared_prefix_4k, burst_32, mixed_lengths
-
-| 负载 | 请求数 | 输入长度 | 输出长度 | TTFT p50 (ms) | ITL p50 (ms) | ITL p95 (ms) | ITL p99 (ms) | tok/s | 峰值显存 (GB) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| short_32 | 1 | 32 | 32 | 52.94 | 23.50 | 25.31 | 25.70 | 41.93 | 1.21 |
-| medium_512x8 | 8 | 512 | 64 | 49.36 | 23.71 | 25.20 | 29.70 | 41.63 | 1.29 |
-| long_8k | 1 | 8192 | 32 | 427.72 | 23.69 | 24.15 | 24.45 | 28.04 | 2.40 |
-| long_32k | 1 | 32768 | 16 | 3588.87 | 75.51 | 76.20 | 76.48 | 3.44 | 5.98 |
-| shared_prefix_4k | 2 | 4352 | 32 | 199.48 | 23.57 | 25.22 | 27.88 | 34.94 | 1.84 |
-| burst_32 | 32 | 128 | 32 | 49.15 | 23.77 | 26.67 | 31.64 | 41.21 | 1.22 |
-| mixed_lengths | 8 | 32–4096 | 16–128 | 50.13 | 24.23 | 27.22 | 31.40 | 39.92 | 1.80 |
-
-- 结论 / 下一步: 阶段 0 黄金基线
-
 ### 2026-11-24 — bench: short_32, medium_512x8, long_8k, long_32k, shared_prefix_4k, burst_32, mixed_lengths （阶段 0）
 
 - commit: 6ee3af2 (dirty)
-- GPU / 驱动 / torch / transformers: cuda:5 / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- GPU / 驱动 / torch / transformers: 3090 / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
 - 模型 / dtype: `Qwen/Qwen3-0.6B` / bfloat16（modelscope）
 - 配置: backend=hf, seed=0, warmup=1
 - 负载: short_32, medium_512x8, long_8k, long_32k, shared_prefix_4k, burst_32, mixed_lengths
@@ -79,8 +65,6 @@
 | shared_prefix_4k | 2 | 4352 | 32 | 286.00 | 34.44 | 36.69 | 37.74 | 24.21 | 0.00 |
 | burst_32 | 32 | 128 | 32 | 70.48 | 33.66 | 37.28 | 42.59 | 29.06 | 0.00 |
 | mixed_lengths | 8 | 32–4096 | 16–128 | 79.34 | 33.85 | 37.79 | 45.67 | 28.30 | 0.00 |
-
-- 结论 / 下一步: 阶段 0 黄金基线
 
 ## 阶段 1：最小生成器
 
@@ -100,8 +84,6 @@
   3. `pytest tests/test_naive_generation.py -m "gpu and slow"`
   4. 跑 `--bench-lengths` 填下表
 - 结论: 待 GPU 数字确认后进入阶段 2
-
-
 
 ### 2026-11-20 — naive 生成（无 KV Cache） （阶段 1）
 
@@ -128,10 +110,6 @@
 | 512 | 22.17 | 21.57 |
 | 1024 | 35.34 | 37.08 |
 | 2048 | 74.88 | 76.47 |
-
-- 结论 / 下一步: 待填
-
-
 
 ## 阶段 2：KV Cache 与批量前向
 
@@ -311,7 +289,7 @@
 
 ## 阶段 5：前缀缓存
 
-### 2026-11-25 — 连续批处理并发压测 （阶段 5）
+### 2026-11-25 — naive cache（阶段 5）
 
 - commit: 4a5e1b7 (dirty)
 - GPU / 驱动 / torch / transformers: NVIDIA GeForce RTX 3090 (cuda:1) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
@@ -326,7 +304,7 @@
 
 - 结论 / 下一步: 阶段 5 4k 共享前缀 cache=naive
 
-### 2026-11-25 — 连续批处理并发压测 （阶段 5）
+### 2026-11-25 — 4k 共享前缀 radix cache（阶段 5）
 
 - commit: 4a5e1b7 (dirty)
 - GPU / 驱动 / torch / transformers: NVIDIA GeForce RTX 3090 (cuda:1) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
@@ -341,7 +319,7 @@
 
 - 结论 / 下一步: 阶段 5 4k 共享前缀 cache=radix
 
-### 2026-11-25 — 连续批处理并发压测 （阶段 5）
+### 2026-11-25 —  小显存触发淘汰（阶段 5）
 
 - commit: 4a5e1b7 (dirty)
 - GPU / 驱动 / torch / transformers: NVIDIA GeForce RTX 3090 (cuda:1) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3

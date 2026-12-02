@@ -88,7 +88,7 @@ class Engine:
 
     def forward_logits(self, batch: Batch) -> torch.Tensor:
         """执行一次模型 forward，返回扁平 token 的 logits [T, vocab]。"""
-        with self.ctx.forward_batch(batch):
+        with self.ctx.forward_batch(batch):  # batch挂到全局context
             return self.model.forward()
 
     def forward_batch(self, batch: Batch, args: BatchSamplingArgs | None = None) -> ForwardOutput:

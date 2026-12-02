@@ -6,13 +6,22 @@ decode batch；完成 / 中止的请求立即释放槽位与页。
 
 from __future__ import annotations
 
+import logging
 import time
+from collections.abc import Callable
 
 import torch
 
 from minisgl.core import Batch, Req, SamplingParams
 from minisgl.engine import Engine, ForwardOutput
 from minisgl.env import ENV
+from minisgl.message import (
+    AbortBackendMsg,
+    BaseBackendMsg,
+    BatchBackendMsg,
+    ExitMsg,
+    UserMsg,
+)
 
 from .batch import prepare_batch
 from .cache import CacheManager
@@ -34,6 +43,8 @@ class Scheduler:
         eos_token_id: int | None = None,
         record_prefill_logits: bool = False,
         sched_policy: str = "prefill_first",
+        result_sink: Callable[[list[tuple[int, int, bool, bool]]], None] | None = None,
+        retain_states: bool = True,
     ) -> None:
         if sched_policy not in SCHED_POLICIES:
             raise ValueError(f"sched_policy must be one of {SCHED_POLICIES}, got {sched_policy!r}")
@@ -43,6 +54,9 @@ class Scheduler:
         self.sched_policy = sched_policy
         self._prefer_prefill = True
         self.last_phase: str | None = None
+        # 服务化模式：每个 token 通过回调送给 detokenizer；离线模式保留全部状态
+        self.result_sink = result_sink
+        self.retain_states = retain_states
 
         self.table_manager = TableManager(engine.max_running_req, engine.page_table)
         self.cache_manager = CacheManager(
@@ -106,12 +120,46 @@ class Scheduler:
         state.stop_reason = "aborted"
         state.finished = True
         state.finished_time = time.perf_counter()
+        if not self.retain_states:
+            # pending / running 请求不会经过 _process_output，需要在这里清理
+            self.states.pop(uid, None)
         return True
 
     def clear_results(self) -> None:
         if not self.is_idle:
             raise RuntimeError("cannot clear results while requests are still running")
         self.states.clear()
+
+    def handle_message(self, msg: BaseBackendMsg) -> None:
+        """处理来自 tokenizer 的控制消息；ExitMsg 通过 KeyboardInterrupt 退出循环。"""
+        if isinstance(msg, BatchBackendMsg):
+            for item in msg.data:
+                self.handle_message(item)
+            return
+        if isinstance(msg, ExitMsg):
+            raise KeyboardInterrupt
+        if isinstance(msg, UserMsg):
+            max_output = self.engine.max_seq_len - len(msg.input_ids)
+            if max_output <= 0:
+                logging.getLogger(__name__).warning(
+                    "input length %d exceeds max_seq_len %d, drop request %d",
+                    len(msg.input_ids),
+                    self.engine.max_seq_len,
+                    msg.uid,
+                )
+                if self.result_sink is not None:
+                    # 回一个 finished，避免前端永久等待
+                    self.result_sink([(msg.uid, self.eos_token_id or 0, True, True)])
+                return
+            msg.sampling_params.max_tokens = min(msg.sampling_params.max_tokens, max_output)
+            self.add_request(msg.input_ids, msg.sampling_params, uid=msg.uid)
+            return
+        if isinstance(msg, AbortBackendMsg):
+            if self.abort_request(msg.uid) and self.result_sink is not None:
+                # 通知 detokenizer 清理 uid 状态，并让前端挂起的流正常结束
+                self.result_sink([(msg.uid, self.eos_token_id or 0, True, True)])
+            return
+        raise NotImplementedError(f"unknown backend message: {type(msg)!r}")
 
     # ------------------------------------------------------------------ 主循环
     def _schedule_batch(self) -> Batch | None:
@@ -155,7 +203,10 @@ class Scheduler:
         if batch.is_prefill:
             for req in batch.reqs:
                 # chunked 请求还没完成 prefill，继续留在 pending 队列
-                if isinstance(req, ChunkedReq) or self.states[req.uid].finished:
+                if isinstance(req, ChunkedReq):
+                    continue
+                state = self.states.get(req.uid)
+                if state is None or state.finished:
                     continue
                 self.decode_manager.add_req(req)
         return True
@@ -194,40 +245,57 @@ class Scheduler:
                     continue
                 self.states[req.uid].prefill_logits = logits[index]
 
+        replies: list[tuple[int, int, bool, bool]] = []
         for index, req in enumerate(batch.reqs):
             if isinstance(req, ChunkedReq):
                 # 中间 chunk 不采样、不产出 token，也不推进请求状态
                 continue
             state = self.states[req.uid]
             token = int(tokens[index])
+            finished = False
+            skip_token = False
             if req.output_len == 0:
                 self._finish(req, state, "length", now)
-                continue
-
-            is_eos = (
-                self.eos_token_id is not None
-                and not req.sampling_params.ignore_eos
-                and token == self.eos_token_id
-            )
-            if is_eos:
-                # EOS 不输出
-                self._finish(req, state, "eos", now)
-            elif not req.can_decode:
-                state.output_ids.append(token)
-                state.token_times.append(now)
-                self._finish(req, state, "length", now)
+                finished = True
+                skip_token = True
             else:
-                state.output_ids.append(token)
-                state.token_times.append(now)
-                self.token_pool[req.table_idx, write_positions[index]] = token
-                req.append_host(torch.tensor([token], dtype=torch.long))
+                is_eos = (
+                    self.eos_token_id is not None
+                    and not req.sampling_params.ignore_eos
+                    and token == self.eos_token_id
+                )
+                if is_eos:
+                    # EOS 不输出
+                    self._finish(req, state, "eos", now)
+                    finished = True
+                    skip_token = True
+                elif not req.can_decode:
+                    state.output_ids.append(token)
+                    state.token_times.append(now)
+                    self._finish(req, state, "length", now)
+                    finished = True
+                else:
+                    state.output_ids.append(token)
+                    state.token_times.append(now)
+                    self.token_pool[req.table_idx, write_positions[index]] = token
+                    req.append_host(torch.tensor([token], dtype=torch.long))
+            replies.append((req.uid, token, finished, skip_token))
+            if finished and not self.retain_states:
+                # 服务化模式不再需要请求状态，避免长期运行后字典无限增长
+                self.states.pop(req.uid, None)
 
         if batch.is_prefill:
             for req in batch.reqs:
                 # chunked 请求只有完整 prefill 结束后才插入前缀缓存
-                if isinstance(req, ChunkedReq) or self.states[req.uid].finished:
+                if isinstance(req, ChunkedReq):
+                    continue
+                current = self.states.get(req.uid)
+                if current is None or current.finished:
                     continue
                 self.cache_manager.cache_req(req, finished=False)
+
+        if replies and self.result_sink is not None:
+            self.result_sink(replies)
 
     def _finish(self, req: Req, state: RequestState, reason: str, now: float) -> None:
         state.stop_reason = reason
