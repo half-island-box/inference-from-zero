@@ -336,7 +336,23 @@
 
 ## 阶段 6：服务化
 
-（待开始）
+### 2026-12-02 — 服务化压测 （阶段 6）
+
+- commit: `d4393ff (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.14.1+cu126 / transformers 4.57.3
+- 配置: url=http://127.0.0.1:1919 reqs=20 concurrency=20 input≈256 output=32 stream=True
+- 结果: ok=20 failed=0 TTFT p50=290.3ms p99=301.7ms ITL p50=107.3ms p99=150.3ms 吞吐=171.6 tok/s makespan=3.73s
+
+- 结论 / 下一步: 阶段 6 服务化基线
+
+### 2026-12-02 — 服务端 / 离线一致性 （阶段 6）
+
+- commit: `d4393ff (dirty)`
+- 环境: cuda:2 (cuda:2) / driver 570.153.02 / torch 2.14.1+cu126 / transformers 4.57.3
+- 配置: url=http://127.0.0.1:1919 model=Qwen/Qwen3-0.6B max_tokens=16
+- 结果: 16/20 文本完全一致，mismatch=[0, 7, 8, 17]
+
+- 结论 / 下一步: 阶段 6 服务端一致性
 
 ## 阶段 7：高性能注意力后端
 
