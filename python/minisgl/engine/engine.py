@@ -76,13 +76,14 @@ class Engine:
 
         self.ctx.page_table = self.page_table
         self.ctx.kv_cache = self.kv_cache
+        # 先注册全局 Context：fi 后端在 __init__ 中读取 kv_cache / page_size
+        set_global_ctx(self.ctx, force=True)
         if attn_backend is None:
-            self.ctx.attn_backend = create_attention_backend("torch")
+            self.ctx.attn_backend = create_attention_backend("torch", model_config)
         elif isinstance(attn_backend, str):
-            self.ctx.attn_backend = create_attention_backend(attn_backend)
+            self.ctx.attn_backend = create_attention_backend(attn_backend, model_config)
         else:
             self.ctx.attn_backend = attn_backend
-        set_global_ctx(self.ctx, force=True)
         self.attn_backend = self.ctx.attn_backend
         self.sampler = sampler or Sampler(self.device, model_config.vocab_size)
 

@@ -14,7 +14,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 本仓库是**从零复现 mini-sglang 推理引擎**的工程，按 [reproduction-roadmap.zh-CN.md](reproduction-roadmap.zh-CN.md) 分 13 个阶段（阶段 0–12）推进。路线图是唯一的规格来源：每个阶段的目标、要实现的模块、验收标准、常见坑都在里面，动手前先读对应阶段。
 
 - **参考实现（只读）**：`/Users/bj/Coding/github/mini-sglang`（upstream `sgl-project/mini-sglang`，当前 `9a91cfa`）。其中 `docs/features.zh-CN.md`、`docs/structures.zh-CN.md`、`docs/reproduction-roadmap.zh-CN.md` 是本地未提交的中文文档。
-- **当前状态**：阶段 0 脚手架完成；阶段 1 最小生成器、阶段 2（`nn.Module`、KV Cache、批量前向、Paged Attention）、阶段 3（连续批处理、每请求采样、离线 LLM）、阶段 4（chunked prefill、`--sched-policy`）、阶段 5（radix 前缀缓存、`--cache-type`）、阶段 6（消息、ZMQ 多进程、Tokenizer/Detokenizer、OpenAI 兼容 API、shell）的代码与 CPU 测试完成。阶段 1–6 的 GPU 验收仍需在 GPU 主机上运行黄金基线对比与压测。
+- **当前状态**：阶段 0 脚手架完成；阶段 1 最小生成器、阶段 2（`nn.Module`、KV Cache、批量前向、Paged Attention）、阶段 3（连续批处理、每请求采样、离线 LLM）、阶段 4（chunked prefill、`--sched-policy`）、阶段 5（radix 前缀缓存、`--cache-type`）、阶段 6（消息、ZMQ 多进程、Tokenizer/Detokenizer、OpenAI 兼容 API、shell）的代码与 CPU 测试完成。阶段 7 已接入 FlashInfer（`attention/fi.py`、支持 `page_size ∈ {1,16,32,64,128}`、`--attn fi|auto|prefill,decode`、`MINISGL_FLASHINFER_USE_TENSOR_CORES`）；FlashAttention（`fa.py`）与 TensorRT-LLM 后端待补。阶段 1–7 的 GPU 验收仍需在 GPU 主机上运行黄金基线对比与压测。
 - 代码应写在**本仓库**；参考仓库只用于卡住后对照接口和关键函数，不要整段搬运。先自己写，再 diff。
 
 ## 运行环境
@@ -34,7 +34,7 @@ python/minisgl/          # 自己的实现，模块划分与参考实现一致
   layers/                # nn.Module：RMSNorm、Linear、RoPE、Attention、Embedding
   models/                # 配置、Llama/Qwen3、safetensors 权重加载
   kvcache/               # KV 池、前缀缓存接口、naive / radix 前缀缓存
-  attention/             # attention backend 接口与 torch 参考实现
+  attention/             # attention backend 接口、torch 参考实现与 FlashInfer
   scheduler/             # 连续批处理：prefill/decode 管理、页分配、主循环、ZMQ I/O
   engine/                # Engine、采样器、naive 生成循环
   llm/                   # 离线 LLM.generate()
@@ -63,6 +63,8 @@ tests/test_naive_generation.py # 阶段 1 GPU 验收
 tests/test_module_migration.py # 阶段 2 nn.Module 迁移与严格加载（CPU）
 tests/test_kvcache_alloc.py    # 阶段 2 页分配（CPU）
 tests/test_torch_attn.py       # 阶段 2 extend prefill 语义（CPU）
+tests/test_attention_registry.py # 阶段 7 注册表 / auto 回退 / 混合后端（CPU）
+tests/test_flashinfer_backend.py # 阶段 7 FlashInfer 与 torch 后端对齐（GPU）
 tests/test_paged_engine.py     # 阶段 2 批量生成一致性（CPU）
 tests/test_paged_generation.py # 阶段 2 GPU 验收
 tests/test_generate_paged_log.py # 阶段 2 日志格式（CPU）
@@ -141,7 +143,14 @@ python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
 pytest tests/test_message.py tests/test_tokenize.py tests/test_detokenize.py \
        tests/test_zmq_ipc.py tests/test_frontend.py tests/test_tokenizer_worker.py \
        tests/test_scheduler_result_hook.py tests/test_server_args.py \
-       tests/test_bench_serving.py -q
+       tests/test_bench_serving.py tests/test_attention_registry.py -q
+# 阶段 7 GPU：FlashInfer 与 torch 后端对齐；安装 flashinfer 后运行
+uv pip install -e ".[flashinfer]" --torch-backend=cu128
+pytest tests/test_flashinfer_backend.py -m gpu -q
+# 阶段 7 生成 / 压测（--attn fi|auto|prefill,decode；fi 支持 page_size 1/16/32/64/128）
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --page-size 128 \
+    --attn fi --bench-num-requests 32 --bench-input-len 512 --bench-output-len 32 \
+    --append-log --log-stage 7
 
 black . && ruff check . --fix && mypy python/minisgl   # 与参考仓库一致的 lint 栈
 ```
