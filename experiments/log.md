@@ -372,6 +372,52 @@
 
 - 结论 / 下一步: 待填
 
+### 2026-12-04 — 连续批处理生成 （阶段 7）
+
+- commit: bbddd59 (dirty)
+- GPU / 驱动 / torch / transformers: NVIDIA GeForce RTX 3090 (cuda:1) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- 模型 / dtype: `Qwen/Qwen3-0.6B` / bfloat16（modelscope）
+- KV cache / 调度: page_size=128, num_pages=1450, max_running_req=16, max_extend_tokens=8192, sched_policy=prefill_first, cache=naive, attn=fi
+- warmup: 1 次（不计时）
+- 配置: max_tokens=32, ignore_eos=False, 20 条固定 prompt
+- 结果: wall = 3.34 s；TTFT 均值 = 420.47 ms；ITL 均值 = 53.77 ms；峰值显存 = 22.81 GB
+
+- 结论 / 下一步: 阶段 7 FlashInfer 生成 page_size=128
+
+### 2026-12-04 — 连续批处理并发压测 （阶段 7）
+
+- commit: bbddd59 (dirty)
+- GPU / 驱动 / torch / transformers: NVIDIA GeForce RTX 3090 (cuda:1) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- 模型 / dtype: `Qwen/Qwen3-0.6B` / bfloat16（modelscope）
+- KV cache / 调度: page_size=128, num_pages=256, max_running_req=16, max_extend_tokens=8192, sched_policy=prefill_first, cache=naive, attn=torch
+- warmup: 1 次（不计时）
+- 配置: 32 条请求，输入长度 512，输出 32；greedy，ignore_eos=True
+
+| 模式 | 请求数 | wall (s) | TTFT p50 (ms) | TTFT p95 (ms) | ITL p50 (ms) | ITL p99 (ms) | tok/s | 峰值显存 (GB) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 并发 | 32 | 8.86 | 2367.91 | 4416.41 | 120.05 | 247.39 | 115.52 | 7.53 |
+| 串行 | 32 | 42.84 | 42.09 | 59.15 | 38.40 | 60.50 | 23.90 | 5.18 |
+- 相对串行加速: 4.83×
+
+- 结论 / 下一步: 阶段 7 torch 参考基线
+
+### 2026-12-04 — 连续批处理并发压测 （阶段 7）
+
+- commit: bbddd59 (dirty)
+- GPU / 驱动 / torch / transformers: NVIDIA GeForce RTX 3090 (cuda:1) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- 模型 / dtype: `Qwen/Qwen3-0.6B` / bfloat16（modelscope）
+- KV cache / 调度: page_size=128, num_pages=256, max_running_req=16, max_extend_tokens=8192, sched_policy=prefill_first, cache=naive, attn=fi
+- warmup: 1 次（不计时）
+- 配置: 32 条请求，输入长度 512，输出 32；greedy，ignore_eos=True
+
+| 模式 | 请求数 | wall (s) | TTFT p50 (ms) | TTFT p95 (ms) | ITL p50 (ms) | ITL p99 (ms) | tok/s | 峰值显存 (GB) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 并发 | 32 | 2.98 | 1079.99 | 1848.18 | 36.14 | 117.84 | 343.28 | 7.67 |
+| 串行 | 32 | 34.41 | 38.22 | 39.72 | 33.27 | 36.46 | 29.76 | 5.32 |
+- 相对串行加速: 11.54×
+
+- 结论 / 下一步: 阶段 7 FlashInfer
+
 ## 阶段 8：CUDA Graph
 
 （待开始）
