@@ -23,19 +23,29 @@ def _env_bool(name: str, default: bool) -> bool:
     return value.lower() in ("1", "true", "yes", "on")
 
 
+def _env_option_bool(name: str) -> bool | None:
+    """未设置返回 None，用于区分“跟随默认策略”和“显式覆盖”。"""
+    value = os.getenv(f"MINISGL_{name}")
+    if value is None:
+        return None
+    return value.lower() in ("1", "true", "yes", "on")
+
+
 class Env:
-    """集中读取环境变量；阶段 3 只保留调度/缓存相关开关。"""
+    """集中读取环境变量；阶段 7 起增加 attention 后端相关开关。"""
 
     def __init__(self) -> None:
         self.CACHE_TYPE = _env_str("CACHE_TYPE", "naive")
         self.ATTENTION_BACKEND = _env_str("ATTENTION_BACKEND", "torch")
         self.MAX_EXTEND_TOKENS = _env_int("MAX_EXTEND_TOKENS", 8192)
         self.CHECK_INTEGRITY = _env_bool("CHECK_INTEGRITY", True)
+        self.FLASHINFER_USE_TENSOR_CORES = _env_option_bool("FLASHINFER_USE_TENSOR_CORES")
 
     def __str__(self) -> str:
         return (
             f"Env(cache_type={self.CACHE_TYPE}, attention_backend={self.ATTENTION_BACKEND}, "
-            f"max_extend_tokens={self.MAX_EXTEND_TOKENS}, check_integrity={self.CHECK_INTEGRITY})"
+            f"max_extend_tokens={self.MAX_EXTEND_TOKENS}, check_integrity={self.CHECK_INTEGRITY}, "
+            f"flashinfer_use_tensor_cores={self.FLASHINFER_USE_TENSOR_CORES})"
         )
 
 

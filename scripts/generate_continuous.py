@@ -36,6 +36,7 @@ for path in (str(ROOT), str(ROOT / "python")):
 import numpy as np
 import torch
 import transformers
+from minisgl.attention import validate_attn_backend
 from minisgl.core import SamplingParams
 from minisgl.llm import LLM
 
@@ -77,6 +78,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-seq-len", type=int, default=0, help="0 = model max position")
     parser.add_argument("--memory-ratio", type=float, default=0.9)
     parser.add_argument("--cache-type", default="naive", choices=("naive", "radix"))
+    parser.add_argument(
+        "--attn",
+        "--attention-backend",
+        dest="attn",
+        type=validate_attn_backend,
+        default="torch",
+        help="attention backend: torch / fi / auto，或 'prefill,decode' 混合",
+    )
     parser.add_argument("--max-tokens", type=int, default=32)
     parser.add_argument("--ignore-eos", action="store_true")
     parser.add_argument("--limit", type=int, default=0)
@@ -146,6 +155,7 @@ def _meta(args: argparse.Namespace, llm: LLM) -> dict[str, Any]:
         "dtype": args.dtype,
         "device": args.device,
         "page_size": args.page_size,
+        "attn_backend": args.attn,
         "num_pages": llm.engine.num_pages,
         "max_running_req": llm.engine.max_running_req,
         "max_extend_tokens": llm.scheduler.prefill_manager.max_extend_tokens,
@@ -170,7 +180,8 @@ def _log_header(args: argparse.Namespace, meta: dict[str, Any], title: str) -> l
         f"- KV cache / 调度: page_size={meta['page_size']}, num_pages={meta['num_pages']}, "
         f"max_running_req={meta['max_running_req']}, "
         f"max_extend_tokens={meta['max_extend_tokens']}, "
-        f"sched_policy={meta['sched_policy']}, cache={args.cache_type}",
+        f"sched_policy={meta['sched_policy']}, cache={args.cache_type}, "
+        f"attn={meta['attn_backend']}",
         f"- warmup: {args.warmup} 次（不计时）",
     ]
 
@@ -416,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
         sched_policy=args.sched_policy,
         memory_ratio=args.memory_ratio,
         cache_type=args.cache_type,
+        attention_backend=args.attn,
         record_prefill_logits=not bench,
     )
     meta = _meta(args, llm)

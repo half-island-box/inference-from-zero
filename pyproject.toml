@@ -29,6 +29,8 @@ dev = [
     "modelscope",
 ]
 modelscope = ["modelscope"]
+# 阶段 7：FlashInfer 后端，仅在 Linux + NVIDIA GPU 上可安装
+flashinfer = ["flashinfer-python>=0.5.3"]
 
 [tool.setuptools]
 package-dir = { "" = "python" }
@@ -62,6 +64,7 @@ module = [
     "safetensors.*",
     "huggingface_hub.*",
     "msgpack.*",
+    "flashinfer.*",
 ]
 ignore_missing_imports = true
 

@@ -293,6 +293,34 @@ python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
 
 `--num-tokenizer N` 启动 N 个独立 tokenizer 进程（默认 0 表示与 detokenizer 共用进程）；`--shell` 进入带历史与 `/reset` 的交互模式。Ctrl+C 会通过 `ExitMsg` 让所有子进程优雅退出。
 
+## 阶段 7：高性能注意力后端（FlashInfer）
+
+阶段 7 把 attention 抽象成可插拔后端，并接入 FlashInfer：
+
+- `attention/base.py`：`BaseAttnBackend` / `BaseAttnMetadata` / `HybridBackend`（按 prefill / decode 分派）；
+- `attention/__init__.py`：`torch` / `fi` 注册表；`--attn auto` 在 CUDA + flashinfer 可用且 `page_size ∈ {1,16,32,64,128}` 时选 `fi`，否则回退 `torch`；
+- `attention/fi.py`：FlashInfer 的 paged prefill / decode `plan + run`，按页大小把 token 级页表换算成页号 / 页数 indptr / `last_page_len`；
+- `attention/utils.py`：`BaseCaptureData`，为阶段 8 CUDA Graph 预留静态 buffer；
+- `env.py`：`MINISGL_FLASHINFER_USE_TENSOR_CORES` 覆盖 tensor core 策略（默认 GQA≥4 时启用）。
+
+FlashInfer 支持 `page_size = 1/16/32/64/128`，其它页大小会显式报错。FlashAttention（`fa.py`）与 TensorRT-LLM 后端尚未接入。
+
+```bash
+# CPU：注册表 / auto 回退 / HybridBackend 分派 / capture buffer
+pytest tests/test_attention_registry.py -q
+
+# GPU：安装 flashinfer，并与 torch 参考后端在多种 page_size 下对齐
+uv pip install -e ".[flashinfer]" --torch-backend=cu128
+pytest tests/test_flashinfer_backend.py -m gpu -q
+
+# GPU：生成与压测（--attn torch|fi|auto|prefill,decode）
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --page-size 128 \
+    --attn fi --bench-num-requests 32 --bench-input-len 512 \
+    --bench-output-len 32 --append-log --log-stage 7
+python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 128 \
+    --attn auto --cache-type radix --max-running-requests 50 --port 1919
+```
+
 ## 采样语义（后续所有阶段复用）
 
 - 每条请求最多生成 `max_tokens` 个 token；
@@ -308,7 +336,7 @@ python/minisgl/          # 自己的引擎实现
   layers/                # nn.Module：RMSNorm、Linear、RoPE、Attention、Embedding
   models/                # 配置、Llama/Qwen3、safetensors 权重加载
   kvcache/               # KV 池（MHA）、前缀缓存接口、naive / radix 前缀缓存
-  attention/             # attention backend 接口与 torch 参考实现
+  attention/             # attention backend 接口、torch 参考实现与 FlashInfer
   scheduler/             # 连续批处理：prefill/decode 管理、页分配、主循环、ZMQ I/O
   engine/                # Engine（forward_batch）、采样器、naive 生成循环
   llm/                   # 离线 LLM.generate() 接口
@@ -341,6 +369,8 @@ tests/
   test_module_migration.py # nn.Module 迁移与严格加载（CPU）
   test_kvcache_alloc.py  # 页分配、跨页与完整性（CPU）
   test_torch_attn.py     # extend prefill 的 causal 偏移（CPU）
+  test_attention_registry.py # attention 注册表 / auto 回退 / 混合后端（CPU）
+  test_flashinfer_backend.py # FlashInfer 与 torch 后端对齐（GPU）
   test_paged_engine.py   # 批量生成与阶段 1 一致（CPU）
   test_paged_generation.py # 阶段 2 GPU 验收
   test_generate_paged_log.py # 阶段 2 日志格式（CPU）

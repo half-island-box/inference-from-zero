@@ -91,6 +91,8 @@ class ServerArgs:
 
 
 def parse_args(argv: list[str] | None = None, run_shell: bool = False) -> tuple[ServerArgs, bool]:
+    from minisgl.attention import validate_attn_backend
+
     parser = argparse.ArgumentParser(description="mini-sglang OpenAI-compatible server")
     parser.add_argument("--model-path", "--model", dest="model_path", required=True)
     parser.add_argument(
@@ -105,7 +107,14 @@ def parse_args(argv: list[str] | None = None, run_shell: bool = False) -> tuple[
     parser.add_argument("--memory-ratio", type=float, default=0.9)
     parser.add_argument("--max-seq-len-override", type=int, default=None)
     parser.add_argument("--num-pages", type=int, default=None)
-    parser.add_argument("--attention-backend", "--attn", default="torch", choices=("torch",))
+    parser.add_argument(
+        "--attention-backend",
+        "--attn",
+        dest="attention_backend",
+        type=validate_attn_backend,
+        default="torch",
+        help="attn backend: torch / fi / auto，或 'prefill,decode' 混合（如 torch,fi）",
+    )
     parser.add_argument(
         "--max-extend-length",
         "--max-prefill-length",

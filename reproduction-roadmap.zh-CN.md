@@ -1235,7 +1235,7 @@ python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
 
 # 4. 服务端输出与离线 LLM.generate 对比（20 条固定 prompt，greedy）
 python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
-    --offline-model Qwen/Qwen3-0.6B --device cuda:1 --max-tokens 16 \
+    --offline-model Qwen/Qwen3-0.6B --device cuda:2 --max-tokens 16 \
     --limit 20 --concurrency 20 --append-log --log-stage 6 \
     --log-note "阶段 6 服务端一致性"
 
@@ -1288,7 +1288,7 @@ pgrep -f "minisgl.*Qwen3-0.6B" || echo "no zombies"
   - 部分命中的 extend prefill：Q 长度 < K 长度，需要单独的 `cu_seqlens_q`。
 - **页表换算**：
   - FlashAttention 后端按 `page_size` 切页表并除以 `page_size`，得到页号表；
-  - FlashInfer 后端在当前实现中只支持 `page_size = 1`，直接用 token 级页表；
+  - FlashInfer 后端支持 `page_size = 1/16/32/64/128`：按 `page_size` 步长取每页起始 token 槽位、除以 `page_size` 得到页号，同时计算每请求的页数前缀和 `paged_kv_indptr` 与 `last_page_len`；
   - `trtllm` 只支持 page_size 16/32/64，会自动覆盖配置。
 - **store 与 attention 的顺序**：先把本次 K/V 写入缓存，再调用 attention kernel 读取缓存。
 - **FlashInfer 的 plan/run**：`plan` 在 CPU 侧准备 metadata（部分参数在 pinned memory），`run` 执行；注意 plan 的异步 H2D 拷贝与宿主缓冲区复用之间的同步。
@@ -1310,10 +1310,93 @@ pgrep -f "minisgl.*Qwen3-0.6B" || echo "no zombies"
 - FA2 / FA3 的 API 与可用性差异；缺少 `libnuma1`。
 - `cu_seqlens_q` 在 decode / 无缓存 prefill / extend prefill 三种情况下构造错误。
 - last page length 不是 `page_size` 时的处理。
-- FlashInfer 断言 `page_size == 1`，却传入了分页页表。
+- FlashInfer 的 `indices` 是页号而不是 token 槽位；直接传分页页表会越界或算错注意力。
 - workspace buffer 太小，或 plan 开销在小 batch 下反而拖慢。
 - tensor core 路径与普通路径的数值差异。
 - 后端初始化顺序依赖全局 `Context`；在 `Context` 设置前构造后端会失败。
+
+**阶段架构图（FlashInfer 接入）**
+
+```mermaid
+flowchart TB
+    subgraph LAYER["layers/attention.py · AttentionLayer"]
+        QKV["qkv split<br/>QK Norm + RoPE"]
+        QKV --> DISPATCH["ctx.attn_backend.forward(q, k, v, layer_id, batch)"]
+    end
+
+    subgraph REG["attention/__init__.py · 注册表"]
+        AUTO["auto → CUDA + flashinfer + page_size∈{1,16,32,64,128} 时选 fi，否则 torch"]
+        HYB["'prefill,decode' → HybridBackend<br/>按 batch.phase 分派"]
+        CREATE["create_attention_backend(backend, config)"]
+        AUTO --> CREATE
+        HYB --> CREATE
+    end
+
+    subgraph FI["attention/fi.py · FlashInferBackend（page_size 1/16/32/64/128）"]
+        PM["prepare_metadata<br/>cu_seqlens_q（token）/ cu_seqlens_k（页数，pinned CPU）<br/>indices = page_table[..:P] / P（页号，ragged）<br/>last_page_len = (len-1)%P+1<br/>cu_seqlens_q_gpu 异步 H2D"]
+        INIT["_initialize_metadata_once<br/>last_event.synchronize() → plan(non_blocking)"]
+        FWD["forward<br/>先 store_kv，再 run(q, paged_kv_cache)"]
+        PM --> INIT --> FWD
+    end
+
+    subgraph KV["kvcache/mha_pool.py"]
+        POOL["(2, L, num_pages+1, page_size, Hkv, D)<br/>NHD 直接交给 FlashInfer"]
+    end
+
+    DISPATCH --> CREATE
+    CREATE -- "fi" --> FI
+    CREATE -- "torch" --> REF["TorchAttnBackend<br/>SDPA 参考实现（永久保留）"]
+    FI --> POOL
+    REF --> POOL
+    SCHED["Scheduler.step()"] --> PM
+    SCHED --> FWD
+```
+
+> 本次先接入 FlashInfer（`fi`）；FlashAttention（`sgl_kernel.flash_attn`）与 TensorRT-LLM 后端留待后续补齐。FI 支持 `page_size ∈ {1,16,32,64,128}`，其它页大小会显式报错；`auto` 模式在不支持时回退 `torch`。`HybridBackend` 已就绪，补齐 `fa.py` 后可直接使用 `--attn fa,fi`。
+
+**测试命令**
+
+```bash
+# 0. CPU：注册表 / auto 回退 / HybridBackend 分派 / capture buffer / metadata 辅助函数
+pytest tests/test_attention_registry.py -q
+
+# 1. GPU：FlashInfer 与 torch 参考后端在 prefill / extend / decode、page_size 1/16/32/64/128 上逐值对比
+#    （需要 Linux + NVIDIA GPU，并安装 flashinfer-python）
+uv pip install -e ".[flashinfer]" --torch-backend=cu128
+pytest tests/test_flashinfer_backend.py -m gpu -q
+
+# 2. GPU：生成一致性 —— fi 输出与阶段 0 HF 黄金基线逐 token / logits 对比
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --page-size 128 \
+    --attn fi --output out/stage7_fi/Qwen__Qwen3-0.6B \
+    --append-log --log-stage 7 --log-note "阶段 7 FlashInfer 生成 page_size=128"
+python tools/compare.py --baseline out/golden/Qwen__Qwen3-0.6B/golden.json \
+                        --actual   out/stage7_fi/Qwen__Qwen3-0.6B/golden.json
+
+# 3. GPU：prefill / decode 吞吐对比（TTFT ≈ prefill，ITL ≈ decode），写入 log.md 阶段 7
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --page-size 128 \
+    --attn torch --bench-num-requests 32 --bench-input-len 512 \
+    --bench-output-len 32 --bench-serial --append-log --log-stage 7 \
+    --log-note "阶段 7 torch 参考基线"
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --page-size 128 \
+    --attn fi --bench-num-requests 32 --bench-input-len 512 \
+    --bench-output-len 32 --bench-serial --append-log --log-stage 7 \
+    --log-note "阶段 7 FlashInfer"
+
+# 4. GPU：服务化切换后端不改变输出（--attn auto 应选出 fi）
+python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 128 \
+    --attn auto --cache-type radix --max-running-requests 50 --port 1919
+python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
+    --num-requests 20 --concurrency 20 --input-len 256 --output-len 32 \
+    --append-log --log-stage 7 --log-note "阶段 7 服务化 FlashInfer"
+python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
+    --offline-model Qwen/Qwen3-0.6B --device cuda:2 --max-tokens 16 \
+    --limit 20 --concurrency 20 --append-log --log-stage 7 \
+    --log-note "阶段 7 服务端一致性"
+
+# 5. GPU：确保不支持的 page_size 给出明确报错（auto 自动回退 torch）
+python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 4 \
+    --attn fi --port 1920   # 预期 ValueError: supports page_size=(1, 16, 32, 64, 128)
+```
 
 **阶段结束时的反思**
 
