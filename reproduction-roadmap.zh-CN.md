@@ -1357,32 +1357,38 @@ flowchart TB
 **测试命令**
 
 ```bash
+# 选卡说明：脚本用 `--device cuda:N` 指定显卡；pytest 用 CUDA_VISIBLE_DEVICES=N
+# 指定物理卡（进程内仍是 cuda:0）。下例统一用 1 号卡，把 1 换成目标卡号即可。
+# tools/compare.py 是 CPU 后处理，bench_serving 是纯 HTTP 客户端，均无需选卡。
+
 # 0. CPU：注册表 / auto 回退 / HybridBackend 分派 / capture buffer / metadata 辅助函数
 pytest tests/test_attention_registry.py -q
 
-# 1. GPU：FlashInfer 与 torch 参考后端在 prefill / extend / decode、page_size 1/16/32/64/128 上逐值对比
-#    （需要 Linux + NVIDIA GPU，并安装 flashinfer-python）
+# 1. GPU（cuda:1）：FlashInfer 与 torch 参考后端在 prefill / extend / decode、
+#    page_size 1/16/32/64/128 上逐值对比（需要 Linux + NVIDIA GPU，并安装 flashinfer-python）
 uv pip install -e ".[flashinfer]" --torch-backend=cu128
-pytest tests/test_flashinfer_backend.py -m gpu -q
+CUDA_VISIBLE_DEVICES=1 pytest tests/test_flashinfer_backend.py -m gpu -q
 
-# 2. GPU：生成一致性 —— fi 输出与阶段 0 HF 黄金基线逐 token / logits 对比
-python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --page-size 128 \
-    --attn fi --output out/stage7_fi/Qwen__Qwen3-0.6B \
+# 2. GPU（cuda:1）：生成一致性 —— fi 输出与阶段 0 HF 黄金基线逐 token / logits 对比
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 128 --attn fi --output out/stage7_fi/Qwen__Qwen3-0.6B \
     --append-log --log-stage 7 --log-note "阶段 7 FlashInfer 生成 page_size=128"
 python tools/compare.py --baseline out/golden/Qwen__Qwen3-0.6B/golden.json \
                         --actual   out/stage7_fi/Qwen__Qwen3-0.6B/golden.json
 
-# 3. GPU：prefill / decode 吞吐对比（TTFT ≈ prefill，ITL ≈ decode），写入 log.md 阶段 7
-python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --page-size 128 \
-    --attn torch --bench-num-requests 32 --bench-input-len 512 \
+# 3. GPU（cuda:1）：prefill / decode 吞吐对比（TTFT ≈ prefill，ITL ≈ decode），
+#    写入 log.md 阶段 7
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 128 --attn torch --bench-num-requests 32 --bench-input-len 512 \
     --bench-output-len 32 --bench-serial --append-log --log-stage 7 \
     --log-note "阶段 7 torch 参考基线"
-python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --page-size 128 \
-    --attn fi --bench-num-requests 32 --bench-input-len 512 \
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 128 --attn fi --bench-num-requests 32 --bench-input-len 512 \
     --bench-output-len 32 --bench-serial --append-log --log-stage 7 \
     --log-note "阶段 7 FlashInfer"
 
-# 4. GPU：服务化切换后端不改变输出（--attn auto 应选出 fi）
+# 4. GPU（服务端 cuda:1）：服务化切换后端不改变输出（--attn auto 应选出 fi）；
+#    compare_serving 的离线对照模型另起一张卡（示例 cuda:2），避免与服务端抢显存
 python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 128 \
     --attn auto --cache-type radix --max-running-requests 50 --port 1919
 python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
@@ -1393,7 +1399,7 @@ python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
     --limit 20 --concurrency 20 --append-log --log-stage 7 \
     --log-note "阶段 7 服务端一致性"
 
-# 5. GPU：确保不支持的 page_size 给出明确报错（auto 自动回退 torch）
+# 5. GPU（cuda:1）：确保不支持的 page_size 给出明确报错（auto 自动回退 torch）
 python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 4 \
     --attn fi --port 1920   # 预期 ValueError: supports page_size=(1, 16, 32, 64, 128)
 ```
