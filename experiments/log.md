@@ -360,7 +360,17 @@
 
 ## 阶段 7：高性能注意力后端
 
-（待开始）
+### 2026-12-04 — 连续批处理生成 （阶段 7）
+
+- commit: b4dc919 (dirty)
+- GPU / 驱动 / torch / transformers: NVIDIA GeForce RTX 3090 (cuda:1) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- 模型 / dtype: `Qwen/Qwen3-0.6B` / bfloat16（modelscope）
+- KV cache / 调度: page_size=128, num_pages=1450, max_running_req=16, max_extend_tokens=8192, sched_policy=prefill_first, cache=naive, attn=fi
+- warmup: 1 次（不计时）
+- 配置: max_tokens=32, ignore_eos=False, 20 条固定 prompt
+- 结果: wall = 12.93 s；TTFT 均值 = 2416.95 ms；ITL 均值 = 308.34 ms；峰值显存 = 22.81 GB
+
+- 结论 / 下一步: 待填
 
 ## 阶段 8：CUDA Graph
 
