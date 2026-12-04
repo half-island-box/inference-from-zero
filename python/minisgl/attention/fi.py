@@ -49,6 +49,7 @@ def _last_page_len(seq_len: int, page_size: int) -> int:
     # 1..page_size，与 FlashInfer 的约束一致
     return (seq_len - 1) % page_size + 1
 
+
 # pagetable一行代表一个req
 # 处理方式：每页的起始token映射到页号，页号=起始token/页大小
 def _page_indices(
@@ -161,8 +162,10 @@ class FlashInferBackend(BaseAttnBackend):
         self.max_graph_bs = 0
         self.graph_wrappers: dict[int, CUDAGraphBatchDecodeWithPagedKVCacheWrapper] = {}
         self.capture: FICaptureData | None = None
-        self.last_event = torch.cuda.Event()
-        self.last_event.record()
+        # event 必须创建在 KV cache 所在设备上，record 时也用该设备的 stream
+        with torch.cuda.device(self.device):
+            self.last_event = torch.cuda.Event()
+        self.last_event.record(torch.cuda.current_stream(self.device))
 
     def _initialize_metadata_once(self, metadata: FIMetadata) -> None:
         if metadata.initialized:
@@ -207,7 +210,7 @@ class FlashInferBackend(BaseAttnBackend):
                 non_blocking=True,
                 causal=True,
             )
-        self.last_event.record()
+        self.last_event.record(torch.cuda.current_stream(self.device))
 
     def forward(
         self,

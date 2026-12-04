@@ -46,6 +46,10 @@ class Engine:
         sampler: Sampler | None = None,
     ) -> None:
         self.device = torch.device(device)
+        # 对齐当前 CUDA 设备：torch.cuda.Event / current_stream 默认跟随 current device，
+        # 否则 cuda:N（N>0）下会出现 Event device mismatch
+        if self.device.type == "cuda" and self.device.index is not None:
+            torch.cuda.set_device(self.device)
         self.dtype = dtype
         self.model = model
         self.model_config = model_config
@@ -107,7 +111,9 @@ class Engine:
         if self.device.type == "cuda":
             next_tokens_cpu = torch.empty_like(next_tokens_gpu, device="cpu", pin_memory=True)
             next_tokens_cpu.copy_(next_tokens_gpu, non_blocking=True)
-            copy_done_event = torch.cuda.Event()
+            # event 必须与记录它的 stream 同设备
+            with torch.cuda.device(self.device):
+                copy_done_event = torch.cuda.Event()
             # 必须记录在引擎实际设备的 stream 上：不带参数会落到 current_device
             # （默认 0 号卡），既等错设备，也可能在 0 号卡已满时初始化其 context 触发 OOM
             copy_done_event.record(torch.cuda.current_stream(self.device))
