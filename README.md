@@ -17,6 +17,7 @@
 | 6 服务化 | 代码与 CPU 测试完成，待在 GPU 上验收 | `message/` + `tokenizer/` + `server/` + `scheduler/io.py` + `python -m minisgl` |
 | Bench 闭环 P1 | 数据协议 + 结构化落盘 + 异步客户端（CPU 测试完成） | `tools/benchkit/` + `scripts/bench_serving.py --record` |
 | Bench 闭环 P2 | 服务端 `/stats` + `/metrics`、真实 usage、压测采样（CPU 测试完成） | `python/minisgl/metrics/` + `tools/benchkit/sampler.py` |
+| Bench 闭环 P3 | 统一 runner / profile 矩阵 / 基线与回归 / 离线适配 / 稳态吞吐（CPU 测试完成） | `tools/benchkit/{profiles,server_ctl,runner,compare,offline}.py` |
 
 ## 环境要求
 
@@ -323,7 +324,7 @@ python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 128 \
     --attn auto --cache-type radix --max-running-requests 50 --port 1919
 ```
 
-## Bench 闭环（P1–P2）
+## Bench 闭环（P1–P3）
 
 方案文档：[docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 提供压测结果的数据协议、异步流式客户端与结构化落盘：
 
@@ -342,6 +343,15 @@ P2 服务端观测面：
 - API：`GET /stats`（JSON）、`GET /metrics`（Prometheus 文本），`/v1/chat/completions` 返回真实 usage（流式支持 `stream_options.include_usage`）；
 - `tools/benchkit/sampler.py`：`--sample-interval` 期间定时拉取 `/stats` 与 GPU 资源（pynvml / nvidia-smi 回退），写入 `server_stats.jsonl` 并计算 `peak_memory_gb`。
 
+P3 统一闭环：
+
+- `tools/benchkit/profiles.py`：内置 `smoke` / `matrix` / `offline` 与 JSON profile，bench list 字段展开负载矩阵；
+- `tools/benchkit/server_ctl.py`：`python -m minisgl` 子进程启停、日志落盘、`GET /v1` 健康检查；
+- `tools/benchkit/runner.py`：一条命令完成「启停/连接服务 → 预热+压测 → 采样落库 → 基线对比 → 退出码 / `--append-log`」；
+- `tools/benchkit/offline.py`：离线引擎基准适配（直接驱动 `LLM.scheduler`，精确 raw token 长度，同一 `RunRecord` schema）；
+- `tools/benchkit/compare.py`：延迟/吞吐/失败回归阈值、兼容性校验、`latest` 基线匹配与独立对比 CLI；
+- `tools/benchkit/aggregate.py`：steady-state 解码吞吐与 goodput 写入 summary 与 SQLite（旧库自动补列）。
+
 ```bash
 uv pip install -e ".[dev]" --torch-backend=cu128   # 已包含 aiohttp
 
@@ -355,12 +365,22 @@ python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
 curl -s http://127.0.0.1:1919/stats
 curl -s http://127.0.0.1:1919/metrics
 
+# P3：一条命令拉起服务 + 压测 + 落库 + 基线对比 + 写 log.md
+python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
+    --baseline latest --append-log --log-stage 6 --log-note "P3 smoke"
+python -m tools.benchkit.runner --profile matrix --bench-dir out/bench
+python -m tools.benchkit.runner --profile offline --mode offline
+python -m tools.benchkit.compare --bench-dir out/bench --baseline latest --candidate <run_id>
+
 # CPU 单测（假 SSE 服务端 / 假后端 / 小模型）
 pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
        tests/test_bench_store.py tests/test_bench_client.py \
        tests/test_bench_serving.py tests/test_bench_sampler.py \
        tests/test_metrics_stats.py tests/test_scheduler_stats.py \
-       tests/test_server_stats.py -q
+       tests/test_server_stats.py tests/test_bench_profiles.py \
+       tests/test_bench_datasets.py tests/test_bench_server_ctl.py \
+       tests/test_bench_compare.py tests/test_bench_offline.py \
+       tests/test_bench_runner.py -q
 ```
 
 ## 采样语义（后续所有阶段复用）
@@ -397,7 +417,7 @@ scripts/
 docs/
   bench-console-plan.zh-CN.md # Bench 闭环与 Web 控制台方案
 tools/
-  benchkit/              # Bench 闭环：schema / client / datasets / aggregate / store / sampler
+  benchkit/              # Bench 闭环：schema / client / datasets / aggregate / store / sampler / profiles / server_ctl / runner / compare / offline
   reference_hf.py        # 黄金基线：greedy 生成 + logits
   compare.py             # 与基线对比（token 精确 / logits 容差）
   bench.py               # TTFT / ITL / 吞吐 / 峰值显存
@@ -442,6 +462,12 @@ tests/
   test_metrics_stats.py  # P2 调度器统计快照 / Prometheus 导出（CPU）
   test_scheduler_stats.py # P2 Scheduler 埋点 / 前缀命中 / usage 回调（CPU）
   test_server_stats.py   # P2 /stats /metrics / 流与非流式 usage（CPU）
+  test_bench_profiles.py # P3 profile 加载与矩阵展开（CPU）
+  test_bench_datasets.py # P3 文本/共享前缀/token/tokenizer 精确 prompt（CPU）
+  test_bench_server_ctl.py # P3 服务子进程启停与健康检查（CPU）
+  test_bench_compare.py  # P3 基线对比与回归退出码（CPU）
+  test_bench_offline.py  # P3 离线引擎基准适配（CPU 小模型）
+  test_bench_runner.py   # P3 统一 runner 端到端（CPU 假服务/子进程）
   fake_openai_server.py  # 测试用假 OpenAI 兼容服务
   test_model_dir.py      # 模型下载目录解析（CPU）
   test_memory.py         # 显存统计绑定设备（CPU）

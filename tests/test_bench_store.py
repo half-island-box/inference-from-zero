@@ -112,3 +112,57 @@ def test_resave_replaces_existing_run(tmp_path: Path) -> None:
     runs = store.list_runs()
     assert len(runs) == 1
     assert runs[0]["ok"] == 5
+
+
+def test_steady_state_persistence_and_legacy_migration(tmp_path: Path) -> None:
+    import sqlite3
+
+    # 模拟 P1/P2 的旧库（缺少 steady_state 三列）
+    db_path = tmp_path / "runs.sqlite3"
+    conn = sqlite3.connect(db_path)
+    conn.execute("""
+        CREATE TABLE runs (
+            run_id TEXT PRIMARY KEY,
+            schema_version INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            label TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            model TEXT NOT NULL,
+            git_commit TEXT NOT NULL,
+            tags_json TEXT NOT NULL,
+            config_json TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            artifact_dir TEXT NOT NULL,
+            ok INTEGER NOT NULL,
+            failed INTEGER NOT NULL,
+            total INTEGER NOT NULL,
+            ttft_p50_ms REAL,
+            ttft_p99_ms REAL,
+            itl_p50_ms REAL,
+            itl_p99_ms REAL,
+            tpot_p50_ms REAL,
+            e2el_p50_ms REAL,
+            output_throughput_tok_s REAL,
+            request_throughput_rps REAL,
+            wall_time_s REAL,
+            peak_memory_gb REAL
+        )
+        """)
+    conn.commit()
+    conn.close()
+
+    store = RunStore(tmp_path)
+    record = _make_record("run-steady")
+    record.summary.steady_state_output_throughput_tok_s = 42.5
+    record.summary.steady_state_duration_s = 0.5
+    record.summary.steady_state_tokens = 21.25
+    store.save(record)
+
+    rows = store.list_runs()
+    assert rows[0]["steady_state_output_throughput_tok_s"] == 42.5
+    assert rows[0]["steady_state_duration_s"] == 0.5
+    assert rows[0]["steady_state_tokens"] == 21.25
+    restored = store.get("run-steady")
+    assert restored is not None
+    assert restored.summary.steady_state_output_throughput_tok_s == 42.5
+    assert restored.summary.steady_state_tokens == 21.25

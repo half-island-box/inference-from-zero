@@ -96,3 +96,92 @@ def test_zero_wall_time_and_unknown_slo() -> None:
 
     with pytest.raises(ValueError, match="unknown SLO"):
         summarize(requests, wall_time_s=1.0, slo_ms={"bogus": 1.0})
+
+
+def test_steady_state_single_request() -> None:
+    record = RequestRecord(
+        index=0,
+        ok=True,
+        start_s=0.0,
+        end_s=0.3,
+        latency_ms=300.0,
+        ttft_ms=100.0,
+        itl_ms=[50.0, 50.0, 50.0, 50.0],
+        output_tokens=5,
+    )
+    summary = summarize([record], wall_time_s=0.3)
+    assert summary.steady_state_duration_s == pytest.approx(0.2)
+    assert summary.steady_state_tokens == pytest.approx(4.0)
+    assert summary.steady_state_output_throughput_tok_s == pytest.approx(20.0)
+
+
+def test_steady_state_multi_request_window() -> None:
+    records = [
+        RequestRecord(
+            index=0,
+            ok=True,
+            start_s=0.0,
+            end_s=0.4,
+            latency_ms=400.0,
+            ttft_ms=100.0,
+            itl_ms=[100.0, 100.0, 100.0],
+            output_tokens=4,
+        ),
+        RequestRecord(
+            index=1,
+            ok=True,
+            start_s=0.0,
+            end_s=0.2,
+            latency_ms=200.0,
+            ttft_ms=50.0,
+            itl_ms=[50.0, 50.0, 50.0],
+            output_tokens=4,
+        ),
+        RequestRecord(index=2, ok=False, error="boom"),
+    ]
+    summary = summarize(records, wall_time_s=0.4)
+    # 窗口：max(首 token)=0.1 -> min(末 token)=0.2；区间内 token 数 1 + 2 = 3
+    assert summary.steady_state_duration_s == pytest.approx(0.1)
+    assert summary.steady_state_tokens == pytest.approx(3.0)
+    assert summary.steady_state_output_throughput_tok_s == pytest.approx(30.0)
+
+
+def test_steady_state_unavailable_cases() -> None:
+    non_stream = RequestRecord(
+        index=0,
+        ok=True,
+        start_s=0.0,
+        end_s=0.2,
+        latency_ms=200.0,
+        ttft_ms=200.0,
+        itl_ms=[],
+        output_tokens=4,
+    )
+    single = RequestRecord(
+        index=0,
+        ok=True,
+        start_s=0.0,
+        end_s=0.1,
+        latency_ms=100.0,
+        ttft_ms=100.0,
+        itl_ms=[],
+        output_tokens=1,
+    )
+    same_time = [
+        RequestRecord(
+            index=i,
+            ok=True,
+            start_s=0.0,
+            end_s=0.1,
+            latency_ms=100.0,
+            ttft_ms=100.0,
+            itl_ms=[0.0],
+            output_tokens=2,
+        )
+        for i in range(2)
+    ]
+    for records in ([non_stream], [single], same_time, []):
+        summary = summarize(records, wall_time_s=0.2)
+        assert summary.steady_state_output_throughput_tok_s is None
+        assert summary.steady_state_duration_s is None
+        assert summary.steady_state_tokens is None

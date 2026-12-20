@@ -14,7 +14,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 本仓库是**从零复现 mini-sglang 推理引擎**的工程，按 [reproduction-roadmap.zh-CN.md](reproduction-roadmap.zh-CN.md) 分 13 个阶段（阶段 0–12）推进。路线图是唯一的规格来源：每个阶段的目标、要实现的模块、验收标准、常见坑都在里面，动手前先读对应阶段。
 
 - **参考实现（只读）**：`/Users/bj/Coding/github/mini-sglang`（upstream `sgl-project/mini-sglang`，当前 `9a91cfa`）。其中 `docs/features.zh-CN.md`、`docs/structures.zh-CN.md`、`docs/reproduction-roadmap.zh-CN.md` 是本地未提交的中文文档。
-- **当前状态**：阶段 0 脚手架完成；阶段 1 最小生成器、阶段 2（`nn.Module`、KV Cache、批量前向、Paged Attention）、阶段 3（连续批处理、每请求采样、离线 LLM）、阶段 4（chunked prefill、`--sched-policy`）、阶段 5（radix 前缀缓存、`--cache-type`）、阶段 6（消息、ZMQ 多进程、Tokenizer/Detokenizer、OpenAI 兼容 API、shell）的代码与 CPU 测试完成。阶段 7 已接入 FlashInfer（`attention/fi.py`、支持 `page_size ∈ {1,16,32,64,128}`、`--attn fi|auto|prefill,decode`、`MINISGL_FLASHINFER_USE_TENSOR_CORES`）与 FlashAttention（`attention/fa.py`，基于 `sgl_kernel.flash_attn`、`--attn fa`、可与 FI 混用）；TensorRT-LLM 后端待补。阶段 1–7 的 GPU 验收仍需在 GPU 主机上运行黄金基线对比与压测。Bench 闭环 P1–P2 已完成：P1 为 `tools/benchkit/` 数据协议、异步客户端、聚合指标、SQLite 落盘与 `scripts/bench_serving.py --record`；P2 为 `python/minisgl/metrics/` 统计埋点、`/stats` + `/metrics`、真实 usage（流式 `stream_options.include_usage`）与 `tools/benchkit/sampler.py` 压测采样。方案见 `docs/bench-console-plan.zh-CN.md`。
+- **当前状态**：阶段 0 脚手架完成；阶段 1 最小生成器、阶段 2（`nn.Module`、KV Cache、批量前向、Paged Attention）、阶段 3（连续批处理、每请求采样、离线 LLM）、阶段 4（chunked prefill、`--sched-policy`）、阶段 5（radix 前缀缓存、`--cache-type`）、阶段 6（消息、ZMQ 多进程、Tokenizer/Detokenizer、OpenAI 兼容 API、shell）的代码与 CPU 测试完成。阶段 7 已接入 FlashInfer（`attention/fi.py`、支持 `page_size ∈ {1,16,32,64,128}`、`--attn fi|auto|prefill,decode`、`MINISGL_FLASHINFER_USE_TENSOR_CORES`）与 FlashAttention（`attention/fa.py`，基于 `sgl_kernel.flash_attn`、`--attn fa`、可与 FI 混用）；TensorRT-LLM 后端待补。阶段 1–7 的 GPU 验收仍需在 GPU 主机上运行黄金基线对比与压测。Bench 闭环 P1–P3 已完成：P1 为 `tools/benchkit/` 数据协议、异步客户端、聚合指标、SQLite 落盘与 `scripts/bench_serving.py --record`；P2 为 `python/minisgl/metrics/` 统计埋点、`/stats` + `/metrics`、真实 usage（流式 `stream_options.include_usage`）与 `tools/benchkit/sampler.py` 压测采样；P3 为统一 runner/profile 矩阵/服务启停/基线对比/离线适配/稳态吞吐。方案见 `docs/bench-console-plan.zh-CN.md`。
 - 代码应写在**本仓库**；参考仓库只用于卡住后对照接口和关键函数，不要整段搬运。先自己写，再 diff。
 
 ## 运行环境
@@ -49,7 +49,7 @@ scripts/generate_paged.py # 阶段 2：paged 批量生成 / 对比 / batch·长�
 scripts/generate_continuous.py # 阶段 3–5：连续批处理 / 分块预填充 / 前缀缓存生成与压测
 scripts/bench_serving.py # 阶段 6：服务端并发压测（TTFT / ITL / 吞吐，支持 --record / --append-log）
 scripts/compare_serving.py # 阶段 6：服务端与离线 LLM.generate 输出一致性对比
-tools/benchkit/            # Bench 闭环：schema / client / datasets / aggregate / store / sampler
+tools/benchkit/            # Bench 闭环：schema / client / datasets / aggregate / store / sampler / profiles / server_ctl / runner / compare / offline
 tools/reference_hf.py    # 黄金基线：HF greedy 生成 + logits
 tools/compare.py         # 与黄金输出对比（token 精确 / logits 容差）
 tools/bench.py           # TTFT / ITL / 吞吐 / 峰值显存
@@ -93,6 +93,12 @@ tests/test_bench_sampler.py    # P2 压测采样器与峰值显存（CPU）
 tests/test_metrics_stats.py    # P2 调度器统计快照 / Prometheus 导出（CPU）
 tests/test_scheduler_stats.py  # P2 Scheduler 埋点 / 前缀命中 / usage 回调（CPU）
 tests/test_server_stats.py     # P2 /stats /metrics / 流与非流式 usage（CPU）
+tests/test_bench_profiles.py   # P3 profile 加载与矩阵展开（CPU）
+tests/test_bench_datasets.py   # P3 文本/共享前缀/token/tokenizer 精确 prompt（CPU）
+tests/test_bench_server_ctl.py # P3 服务子进程启停与健康检查（CPU）
+tests/test_bench_compare.py    # P3 基线对比与回归退出码（CPU）
+tests/test_bench_offline.py    # P3 离线引擎基准适配（CPU 小模型）
+tests/test_bench_runner.py     # P3 统一 runner 端到端（CPU 假服务/子进程）
 docs/bench-console-plan.zh-CN.md # Bench 闭环与 Web 控制台方案
 tests/test_model_dir.py        # 模型下载目录解析（CPU）
 tests/test_memory.py           # 显存统计绑定设备（CPU）
@@ -151,7 +157,14 @@ python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
 python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
     --offline-model Qwen/Qwen3-0.6B --device cuda:1 --max-tokens 16 \
     --limit 20 --concurrency 20 --append-log --log-stage 6
-# Bench 闭环 P1–P2：压测落盘（SQLite + JSON）+ 采样 /stats + 追加实验日志
+# Bench 闭环 P1–P3：统一 runner（启停服务 / 矩阵 / 基线对比 / 离线 / 追加实验日志）
+python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
+    --baseline latest --append-log --log-stage 6 --log-note "P3 smoke"
+python -m tools.benchkit.runner --profile matrix --append-log --log-stage 6
+python -m tools.benchkit.runner --profile offline --mode offline \
+    --append-log --log-stage 6
+python -m tools.benchkit.compare --bench-dir out/bench --baseline latest --candidate <run_id>
+# 旧入口仍可用：压测落盘（SQLite + JSON）+ 采样 /stats + 追加实验日志
 python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
     --num-requests 20 --concurrency 20 --input-len 256 --output-len 32 \
     --slo ttft=500,tpot=50,e2el=3000 --record --sample-interval 0.2 \
@@ -162,7 +175,10 @@ pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
        tests/test_bench_store.py tests/test_bench_client.py \
        tests/test_bench_serving.py tests/test_bench_sampler.py \
        tests/test_metrics_stats.py tests/test_scheduler_stats.py \
-       tests/test_server_stats.py -q
+       tests/test_server_stats.py tests/test_bench_profiles.py \
+       tests/test_bench_datasets.py tests/test_bench_server_ctl.py \
+       tests/test_bench_compare.py tests/test_bench_offline.py \
+       tests/test_bench_runner.py -q
 # 阶段 6 CPU 单测（消息 / tokenizer / ZMQ / frontend / Scheduler 回调）
 pytest tests/test_message.py tests/test_tokenize.py tests/test_detokenize.py \
        tests/test_zmq_ipc.py tests/test_frontend.py tests/test_tokenizer_worker.py \

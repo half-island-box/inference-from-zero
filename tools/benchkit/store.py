@@ -35,9 +35,19 @@ CREATE TABLE IF NOT EXISTS runs (
     output_throughput_tok_s REAL,
     request_throughput_rps REAL,
     wall_time_s REAL,
-    peak_memory_gb REAL
+    peak_memory_gb REAL,
+    steady_state_output_throughput_tok_s REAL,
+    steady_state_duration_s REAL,
+    steady_state_tokens REAL
 )
 """
+
+# 旧库缺列时自动补齐，不改 schema_version
+_NEW_COLUMNS: dict[str, str] = {
+    "steady_state_output_throughput_tok_s": "REAL",
+    "steady_state_duration_s": "REAL",
+    "steady_state_tokens": "REAL",
+}
 
 _ROW_FIELDS = (
     "run_id",
@@ -59,6 +69,9 @@ _ROW_FIELDS = (
     "request_throughput_rps",
     "wall_time_s",
     "peak_memory_gb",
+    "steady_state_output_throughput_tok_s",
+    "steady_state_duration_s",
+    "steady_state_tokens",
 )
 
 
@@ -86,6 +99,10 @@ class RunStore:
     def _init_db(self) -> None:
         with self._connect() as conn:
             conn.execute(_DDL)
+            existing = {row["name"] for row in conn.execute("PRAGMA table_info(runs)")}
+            for column, column_type in _NEW_COLUMNS.items():
+                if column not in existing:
+                    conn.execute(f"ALTER TABLE runs ADD COLUMN {column} {column_type}")
 
     def save(self, record: RunRecord) -> Path:
         run_id = record.meta.run_id
@@ -138,6 +155,9 @@ class RunStore:
             "request_throughput_rps": summary.request_throughput_rps,
             "wall_time_s": summary.wall_time_s,
             "peak_memory_gb": summary.peak_memory_gb,
+            "steady_state_output_throughput_tok_s": (summary.steady_state_output_throughput_tok_s),
+            "steady_state_duration_s": summary.steady_state_duration_s,
+            "steady_state_tokens": summary.steady_state_tokens,
         }
         columns = ", ".join(row)
         placeholders = ", ".join("?" for _ in row)

@@ -1928,10 +1928,10 @@ core.py
 
 ---
 
-## 附录 A：Bench 闭环（P1–P2，阶段外扩展）
+## 附录 A：Bench 闭环（P1–P3，阶段外扩展）
 
-方案文档见 [docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 做数据协议、异步流式客户端、汇总指标与结构化落盘；P2 做服务端统计埋点、`/stats` + `/metrics`、真实 usage 与压测期间采样。两者均可在 CPU 上测试。
-模块职责、压测时序、数据模型与存储 schema 详见方案文档 §6「P1 已实现架构」，服务端观测面详见 §7「P2 已实现架构」。
+方案文档见 [docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 做数据协议、异步流式客户端、汇总指标与结构化落盘；P2 做服务端统计埋点、`/stats` + `/metrics`、真实 usage 与压测期间采样；P3 做统一 runner（profile/矩阵/服务启停/落库/基线对比/离线适配）与稳态吞吐。三者均可在 CPU 上测试。
+模块职责、压测时序、数据模型与存储 schema 详见方案文档 §6「P1 已实现架构」，服务端观测面详见 §7「P2 已实现架构」，统一 runner 与对比详见 §8「P3 已实现架构」。
 
 ```mermaid
 flowchart LR
@@ -2004,4 +2004,49 @@ python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
     --num-requests 20 --concurrency 20 --input-len 256 --output-len 32 \
     --record --sample-interval 0.2 --append-log --log-stage 6 \
     --log-note "P2 server stats"
+```
+
+### P3：统一 Runner + 负载矩阵 + 基线对比
+
+```mermaid
+flowchart TD
+    P["Profile<br/>smoke/matrix/offline 或 JSON"] --> E["expand_cases()<br/>list 字段笛卡尔积 × repeats"]
+    E --> M{"mode"}
+    M -->|serving| L{"--base-url?"}
+    L -->|无| C["ServerController<br/>python -m minisgl + GET /v1 健康检查"]
+    C --> R1["execute_serving_run<br/>prompts -> client -> StatsSampler"]
+    L -->|有| R1
+    R1 --> S["aggregate.summarize<br/>goodput + steady-state + peak_mem"]
+    M -->|offline| O["run_offline_requests<br/>raw token ids 精确长度"]
+    O --> S2["aggregate.summarize"]
+    S --> ST["RunStore.save"]
+    S2 --> ST
+    ST --> B["resolve_baseline(run_id|latest)"]
+    B --> CMP["compare_runs 阈值判定"]
+    CMP --> X["摘要/对比表 + --append-log<br/>exit 0/1"]
+```
+
+- 内置 profile：`smoke`（单点快速闭环）、`matrix`（并发 × 输入长度 6 组合）、`offline`（离线引擎）；
+- `tools/benchkit/server_ctl.py` 负责拉起/停止服务、日志与健康检查；`tools/benchkit/runner.py` 为统一 CLI；
+- 稳态吞吐窗口：`max(首 token 时间) → min(末 token 时间)`，写入 `MetricSummary` 与 SQLite（旧库自动补列）；
+- 回归阈值：延迟恶化 > `--latency-threshold`（默认 10%）、吞吐下降 > `--throughput-threshold`（默认 10%）、失败数增加；模型/mode 不一致判为不兼容；
+- 离线适配直接驱动 `LLM.scheduler`，产出同 schema 的 `RunRecord`（`mode=offline`）。
+
+```bash
+# CPU 单测（profile / 数据集 / 子进程启停 / 对比 / 离线 / runner 端到端）
+pytest tests/test_bench_profiles.py tests/test_bench_datasets.py \
+       tests/test_bench_server_ctl.py tests/test_bench_compare.py \
+       tests/test_bench_offline.py tests/test_bench_runner.py \
+       tests/test_bench_aggregate.py tests/test_bench_store.py -q
+
+# GPU 主机：一条命令启动服务 + 压测 + 落库 + 基线对比 + 追加 log.md
+python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
+    --baseline latest --append-log --log-stage 6 --log-note "P3 smoke"
+python -m tools.benchkit.runner --profile matrix --bench-dir out/bench \
+    --append-log --log-stage 6 --log-note "P3 matrix"
+python -m tools.benchkit.runner --profile offline --mode offline \
+    --append-log --log-stage 6 --log-note "P3 offline"
+# 独立对比
+python -m tools.benchkit.compare --bench-dir out/bench \
+    --baseline latest --candidate <run_id>
 ```

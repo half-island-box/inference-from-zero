@@ -11,7 +11,7 @@ from typing import Any, Sequence
 import aiohttp
 
 from tools.benchkit.datasets import build_chat_payload, make_prompt
-from tools.benchkit.schema import RequestRecord
+from tools.benchkit.schema import BenchOutput, RequestRecord
 
 
 @dataclass
@@ -28,12 +28,6 @@ class ClientConfig:
     warmup: int = 0
     ignore_eos: bool = True
     temperature: float = 0.0
-
-
-@dataclass
-class BenchOutput:
-    requests: list[RequestRecord]
-    wall_time_s: float
 
 
 def _extract_content(choice: dict[str, Any]) -> str:

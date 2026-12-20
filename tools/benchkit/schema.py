@@ -38,6 +38,12 @@ class RequestRecord:
 
 
 @dataclass
+class BenchOutput:
+    requests: list[RequestRecord]
+    wall_time_s: float
+
+
+@dataclass
 class MetricSummary:
     """一轮压测的汇总指标。"""
 
@@ -56,6 +62,9 @@ class MetricSummary:
     request_throughput_rps: float = 0.0
     goodput: dict[str, Any] | None = None
     peak_memory_gb: float | None = None
+    steady_state_output_throughput_tok_s: float | None = None
+    steady_state_duration_s: float | None = None
+    steady_state_tokens: float | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:

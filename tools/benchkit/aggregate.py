@@ -83,6 +83,40 @@ def _goodput(
     }
 
 
+def steady_state_throughput(
+    requests: list[RequestRecord],
+) -> tuple[float | None, float | None, float | None]:
+    """满 batch 稳态解码吞吐：最后一个请求首 token → 第一个请求末 token。
+
+    需要全部成功请求都有流式 token 时间（至少 2 个 token），否则返回 None。
+    """
+    ok_records = [record for record in requests if record.ok]
+    if not ok_records:
+        return None, None, None
+    times_per_req: list[tuple[list[float], int]] = []
+    for record in ok_records:
+        if record.ttft_ms is None:
+            return None, None, None
+        times = [record.start_s + record.ttft_ms / 1000.0]
+        for gap in record.itl_ms:
+            times.append(times[-1] + gap / 1000.0)
+        if len(times) < 2:
+            return None, None, None
+        times_per_req.append((times, record.output_tokens))
+    start = max(times[0] for times, _ in times_per_req)
+    end = min(times[-1] for times, _ in times_per_req)
+    duration = end - start
+    if duration <= 0:
+        return None, None, None
+    tokens = 0.0
+    for times, output_tokens in times_per_req:
+        weight = output_tokens / len(times) if output_tokens > 0 else 1.0
+        tokens += sum(weight for t in times if start < t <= end)
+    if tokens <= 0:
+        return None, None, None
+    return tokens / duration, duration, tokens
+
+
 def summarize(
     requests: list[RequestRecord],
     wall_time_s: float,
@@ -100,6 +134,8 @@ def summarize(
     input_tokens = sum(r.input_tokens for r in ok_records)
     output_tokens = sum(r.output_tokens for r in ok_records)
     wall = wall_time_s if wall_time_s > 0 else 0.0
+
+    steady_tput, steady_duration, steady_tokens = steady_state_throughput(requests)
 
     goodput = None
     if slo_ms:
@@ -123,4 +159,7 @@ def summarize(
         total_throughput_tok_s=(input_tokens + output_tokens) / wall if wall > 0 else 0.0,
         request_throughput_rps=len(ok_records) / wall if wall > 0 else 0.0,
         goodput=goodput,
+        steady_state_output_throughput_tok_s=steady_tput,
+        steady_state_duration_s=steady_duration,
+        steady_state_tokens=steady_tokens,
     )

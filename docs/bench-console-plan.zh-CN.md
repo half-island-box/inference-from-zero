@@ -71,9 +71,11 @@ tools/benchkit/              # 压测与闭环（纯 CPU 可测；避免与已�
   client.py                  # [P1] aiohttp 异步流式客户端，SSE 解析、TTFT/ITL 采集
   datasets.py                # [P1] 合成 prompt / 请求体；后续扩展 random / shared-prefix / JSONL
   aggregate.py               # [P1] 百分位、吞吐、TPOT、goodput；P3 补 steady-state
-  store.py                   # [P1] SQLite(runs.sqlite3) + artifacts 目录
-  server_ctl.py              # [P3] 启停 minisgl 子进程、健康检查
+  store.py                   # [P1] SQLite(runs.sqlite3) + artifacts 目录（P3 自动补列）
   sampler.py                 # [P2] 定时采样 /stats + GPU 资源
+  profiles.py                # [P3] Profile 定义、内置 profile 与负载矩阵展开
+  server_ctl.py              # [P3] 构造命令、启停 minisgl 子进程、健康检查、日志
+  offline.py                 # [P3] 离线引擎基准适配（同 RunRecord schema）
   runner.py                  # [P3] 统一入口 python -m tools.benchkit.runner
   compare.py                 # [P3] 基线对比、回归判定、退出码
 
@@ -92,7 +94,8 @@ out/bench/
     metrics.json             # 汇总指标
     requests.jsonl           # 逐请求记录
     server_stats.jsonl       # 服务端 + 资源时序采样
-    stdout.log               # 服务日志（runner 阶段）
+  logs/
+    server-<ts>-<profile>.log # runner 自动拉起服务时的服务日志
 ```
 
 `run_id` 形如 `20261220T120000Z-e906eef-serving-c32-in256-out32`（UTC 时间 + commit + label + 关键参数）。
@@ -461,22 +464,164 @@ python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
     --log-note "P2 server stats"
 ```
 
-## 8. 关键设计与易错点
+## 8. P3 已实现架构（统一 Runner + 负载矩阵 + 基线对比）
+
+P3 把压测收敛为一条命令：`profile → 启停/连接服务 → 预热+压测（+采样）→ 落库 → 基线对比 → 退出码`，并新增离线引擎适配与稳态吞吐。
+
+### 8.1 一条命令的数据流
+
+```mermaid
+flowchart TD
+    P["Profile<br/>内置 smoke/matrix/offline 或 JSON 文件"] --> EX["expand_cases()<br/>bench list 字段笛卡尔积 × repeats"]
+    EX --> M{"mode"}
+
+    M -->|serving| CTL{"--base-url?"}
+    CTL -->|无| SC["ServerController<br/>python -m minisgl<br/>日志 -> out/bench/logs/"]
+    SC -->|GET /v1 健康检查| RUN1
+    CTL -->|有| RUN1["execute_serving_run<br/>prompts -> ClientConfig -> run_requests<br/>StatsSampler 并发采样 /stats + GPU"]
+    RUN1 --> REC1["aggregate.summarize()<br/>goodput + steady-state + peak_memory"]
+    REC1 --> STORE["RunStore.save()<br/>SQLite + runs/<run_id>/"]
+
+    M -->|offline| OFF["build_llm() / 注入 LLM<br/>run_offline_requests()<br/>raw token ids 精确长度"]
+    OFF --> REC2["aggregate.summarize()"]
+    REC2 --> STORE
+
+    STORE --> BASE["resolve_baseline()<br/>run_id 或 latest（按配置签名匹配）"]
+    BASE --> CMP["compare.compare_runs()<br/>latency/throughput/failure 回归阈值"]
+    CMP --> OUT["打印摘要/对比表<br/>--append-log 写 experiments/log.md<br/>exit 0 / 1"]
+```
+
+### 8.2 模块职责
+
+| 模块 | 职责 |
+| --- | --- |
+| `tools/benchkit/profiles.py` | `Profile` / `BENCH_DEFAULTS` / `BUILTIN_PROFILES` / `load_profile(spec)` / `Profile.cases()`；bench 中值为 list 的字段做笛卡尔积展开，内置 `smoke`、`matrix`、`offline` |
+| `tools/benchkit/server_ctl.py` | `SERVER_ARG_FLAGS` 映射与 `build_server_command()`；`ServerController` 负责启动子进程、日志落盘、`GET /v1` 轮询健康检查、SIGINT→SIGTERM→SIGKILL 优雅停止 |
+| `tools/benchkit/runner.py` | CLI `python -m tools.benchkit.runner`：CLI 覆盖 profile、`run_profile()` 编排、`execute_serving_run()` / `execute_offline_run()`、唯一 `run_id`、摘要与日志格式、对比与退出码 |
+| `tools/benchkit/offline.py` | `OfflineConfig`、`build_llm()`（ModelScope 模型加载）、`make_offline_prompts()`（精确 `input_len` 的 raw token ids）、`run_offline_requests()`（直接驱动 Scheduler，将 `RequestState` 时间戳/输出转为 `RequestRecord`） |
+| `tools/benchkit/compare.py` | 指标方向与回归阈值、`compare_runs()`、`format_compare_table()`、`resolve_baseline()`、独立 CLI `python -m tools.benchkit.compare` |
+| `tools/benchkit/datasets.py` | 新增 `make_text_prompts()`（共享前缀 + 确定性后缀）、`make_token_prompts()`（精确 token 数）、`make_exact_chat_prompt(s)()`（tokenizer 构造近似精确 chat prompt） |
+| `tools/benchkit/aggregate.py` | 新增 `steady_state_throughput()` 与 `MetricSummary` 的稳态字段 |
+| `tools/benchkit/store.py` | 表 `runs` 新增稳态三列，旧库启动时自动 `ALTER TABLE` 补列 |
+
+### 8.3 Profile 配置格式
+
+```json
+{
+  "name": "custom-matrix",
+  "description": "可选说明",
+  "mode": "serving",
+  "server": {
+    "model": "Qwen/Qwen3-0.6B",
+    "model_source": "modelscope",
+    "device": "cuda",
+    "dtype": "bfloat16",
+    "page_size": 16,
+    "cache_type": "radix",
+    "max_running_requests": 50,
+    "port": 1919,
+    "stats_interval": 0.2
+  },
+  "bench": {
+    "num_requests": [8, 32],
+    "concurrency": [1, 4, 16],
+    "input_len": 128,
+    "output_len": 32,
+    "warmup": 1,
+    "stream": true,
+    "shared_prefix": 0,
+    "seed": 0,
+    "exact_input": false,
+    "slo": {"ttft": 1000, "tpot": 50, "e2el": 5000},
+    "sample_interval": 0.2
+  },
+  "repeats": 1,
+  "tags": ["custom"]
+}
+```
+
+- `bench` 的 list 字段任意组合展开，每个组合生成独立 RunRecord；`repeats > 1` 时同一组合运行多次并在 `run_id` / 配置中记录 `repeat_index`；
+- `--concurrency 1,4,16`、`--input-len 128,512` 等 CLI 覆盖支持逗号矩阵；
+- `mode=offline` 使用 `offline` 配置段（`model`、`device`、`dtype`、`page_size`、`cache_type`、`max_running_req`、`max_extend_tokens` 等），`bench` 使用 `num_requests/input_len/output_len/warmup/shared_prefix/seed`；
+- 常用覆盖参数：`--model/--device/--page-size/--cache-type/--max-running-requests/--attn/--max-extend-tokens/--num-pages/--port/--num-requests/--concurrency/--input-len/--output-len/--warmup/--seed/--shared-prefix/--slo/--sample-interval/--exact-input/--repeats`。
+
+### 8.4 稳态吞吐（steady-state）
+
+`steady_state_throughput(requests)` 从每个成功请求的 `start_s + ttft_ms` 与 `itl_ms` 还原 token 到达时间：
+
+- 窗口：`start = max(各请求首个 token 时间)`，`end = min(各请求末个 token 时间)`；
+- 窗口内 token 数：统计 `start < t <= end` 的 token 到达事件（按 `output_tokens / token 次数` 分摊权重）；
+- 吞吐 = `window_tokens / (end - start)`；任一成功请求少于 2 个 token、非流式、或 `end <= start` 时返回 `None`；
+- 结果写入 `MetricSummary.steady_state_output_throughput_tok_s`、`steady_state_duration_s`、`steady_state_tokens`，并落到 SQLite 对应列；
+- `summarize()` 同时保留已有 goodput（`--slo` / profile `slo`）与 TPOT/ITL/TTFT/E2EL。
+
+### 8.5 基线对比与回归判定
+
+- `compare_runs(baseline, candidate, thresholds)` 对比指标：
+  - 延迟类（越低越好）：TTFT p50/p99、ITL p50/p99、TPOT p50、E2EL p50/p99；回归条件 `candidate > baseline * (1 + latency_pct)`（默认 `0.10`）；
+  - 吞吐类（越高越好）：输出/总吞吐、请求吞吐、稳态吞吐、goodput req/s；回归条件 `candidate < baseline * (1 - throughput_pct)`（默认 `0.10`）；
+  - 失败数：`candidate.failed > baseline.failed` 判定回归；另 runner 对任何 `failed > 0` 返回退出码 1；
+  - `peak_memory_gb` 仅作为 info 展示，不参与回归；
+- 兼容性：`meta.model` 或 `meta.mode` 不一致时 `compatible=false`，结果 `passed=false`；
+- `config_diff` 展示配置差异，忽略 `base_url`、`server_log`、`repeat_index`（以及 `server` 内的 host/port/startup_timeout 等）；
+- `resolve_baseline(store, candidate, selector)`：`selector` 可为具体 `run_id`，或 `latest`——按 `model + label + mode + config_signature（忽略易变键与 repeat_index）` 查找最近一次历史 run，并排除本次调用中新生成的 run；
+- 退出码约定：`0` 全部成功且（若指定 baseline）无回归；`1` 有失败请求 / 回归 / 不兼容 / 基线缺失 / 参数错误；
+- 独立对比：`python -m tools.benchkit.compare --baseline latest --candidate <run_id> --bench-dir out/bench`。
+
+### 8.6 离线基准适配
+
+- `execute_offline_run()` / `run_profile()`（`mode=offline`）与在线共用 `MetricSummary / RunRecord / RunStore` 和 `compare`；
+- prompt 使用 `make_token_prompts()` 生成精确 `input_len` 的 raw token ids，支持 `shared_prefix` 与确定性 `seed`；
+- `run_offline_requests()` 通过 `LLM.scheduler` 直接 `add_request` + `run_until_complete`，开启/关闭 `ignore_eos=True` 固定输出长度，跳过 warmup，最后由 `RequestState.arrival_time / token_times / finished_time / stop_reason` 构造 `RequestRecord`；
+- 显存峰值取 `torch.cuda.max_memory_allocated`（CUDA），CPU 为 `None`。
+
+### 8.7 P3 测试
+
+| 测试文件 | 覆盖范围 |
+| --- | --- |
+| `tests/test_bench_profiles.py` | 内置 profile、矩阵展开、JSON 加载、校验错误 |
+| `tests/test_bench_datasets.py` | 文本/共享前缀、精确 token prompt、tokenizer 精确 chat prompt |
+| `tests/test_bench_server_ctl.py` | 命令构造、健康检查、真实子进程启停/早退/超时 |
+| `tests/test_bench_compare.py` | 指标 delta、延迟/吞吐/失败回归阈值、兼容性、配置签名、latest 解析、CLI 退出码 |
+| `tests/test_bench_offline.py` | 小模型离线请求记录、校验、注入 prompts、`run_profile` 离线闭环 |
+| `tests/test_bench_runner.py` | 连接已有假服务、矩阵覆盖、latest 回归退出码、真实拉起/停止假服务子进程、精确 prompt、profile 列表/模式切换 |
+| `tests/test_bench_aggregate.py` / `test_bench_store.py` | 稳态吞吐窗口与边界、SQLite 新列与旧库迁移 |
+
+```bash
+# CPU：P3 相关单测
+pytest tests/test_bench_profiles.py tests/test_bench_datasets.py \
+       tests/test_bench_server_ctl.py tests/test_bench_compare.py \
+       tests/test_bench_offline.py tests/test_bench_runner.py \
+       tests/test_bench_aggregate.py tests/test_bench_store.py -q
+
+# GPU 主机：一条命令启动服务 + 压测 + 采样落库 + 基线对比 + 写 log.md
+python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
+    --baseline latest --append-log --log-stage 6 --log-note "P3 smoke"
+python -m tools.benchkit.runner --profile matrix --bench-dir out/bench \
+    --append-log --log-stage 6 --log-note "P3 matrix"
+# 复用已启动服务 / 离线引擎
+python -m tools.benchkit.runner --profile smoke --base-url http://127.0.0.1:1919
+python -m tools.benchkit.runner --profile offline --mode offline
+# 独立对比
+python -m tools.benchkit.compare --bench-dir out/bench --baseline latest --candidate <run_id>
+```
+
+## 9. 关键设计与易错点
 
 1. **客户端/服务端指标分离**：TTFT/ITL 以客户端流式时间为准（含网络与排队），服务端只提供队列、KV、batch 等内部状态。
 2. **token 计数精确**：P2 起服务端返回真实 `usage`（`prompt_tokens` / `completion_tokens`）；流式需 `stream_options.include_usage=true`，缺失时客户端回退按 content chunk 计数。
 3. **固定输出长度**：默认 `ignore_eos=True`，记录 `finish_reason`，避免提前 EOS 导致不可比。
-4. **输入长度精确化**：P1 沿用近似长度合成 prompt；P3 用 tokenizer 构造精确 token 数并记录服务端实际 `prompt_tokens`。
+4. **输入长度精确化**：P3 起离线用 raw token ids 生成精确长度；在线默认近似文本长度（共享前缀/确定性后缀），`exact_input`/tokenizer 可构造近似精确 chat prompt，并始终以服务端返回的真实 `prompt_tokens` 为准。
 5. **预热与重复**：warmup 不计入指标；正式指标建议重复 3 次取中位数并记录方差。
-6. **steady-state 吞吐**：长短请求混合时普通 wall-time 吞吐会被尾部拖低，单独按满 batch 窗口统计（P3）。
+6. **steady-state 吞吐**：P3 已按满 batch 窗口（最后首 token → 最先末 token）单独统计，写入 MetricSummary 与 SQLite。
 7. **配置与可复现**：seed、负载、模型、commit、全部开关落库；对比只允许同模型/同硬件的 run。
 8. **控制台与 GPU 解耦**：控制台、SQLite、客户端测试均可在 mac 运行，不 import torch/CUDA。
 9. **保持旧入口可用**：`bench_serving.py` 等继续支持 `--append-log`，底层复用新 schema/store。
 
-## 9. 实施状态
+## 10. 实施状态
 
 - [x] P1 数据协议 + 落盘（`tools/benchkit/{schema,client,datasets,aggregate,store}.py`，`scripts/bench_serving.py --record`）
 - [x] P2 服务端观测面（`metrics/stats.py`、Scheduler 埋点与 `stats_snapshot`、`/stats` + `/metrics`、真实 usage、`sampler.py` + `--sample-interval`）
-- [ ] P3 统一 runner + 负载矩阵
+- [x] P3 统一 runner + 负载矩阵（`profiles.py`、`server_ctl.py`、`runner.py`、`offline.py`、`compare.py`、steady-state、SQLite 迁移）
 - [ ] P4 Web 控制台 MVP
 - [ ] P5 闭环收尾
