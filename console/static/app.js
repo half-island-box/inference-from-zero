@@ -14,6 +14,7 @@
   const state = {
     allRuns: [],
     runs: [],
+    compareRuns: [],
     currentRunId: null,
   };
 
@@ -980,8 +981,9 @@
       const all = await api("/api/runs?limit=1000");
       state.allRuns = all;
       populateFilterOptions();
-      populateCompareOptions();
+      populateCompareFilterOptions();
       await applyFilters();
+      await loadCompareRuns();
     } catch (error) {
       $("#runs-status").textContent = `加载失败：${error.message}`;
     }
@@ -1444,26 +1446,150 @@
   }
 
   // ------------------------------------------------------------------ Compare
-  function populateCompareOptions() {
-    const options = state.allRuns.map((run) => ({
-      value: run.run_id,
-      label: `${run.created_at} · ${run.mode} · ${run.label} · ${run.run_id}`,
-    }));
+  function compareFilters() {
+    return {
+      model: $("#compare-filter-model").value,
+      label: $("#compare-filter-label").value,
+      mode: $("#compare-filter-mode").value,
+      source: $("#compare-filter-source").value,
+      kind: $("#compare-filter-kind").value,
+      tag: $("#compare-filter-tag").value.trim(),
+      commit: $("#compare-filter-commit").value.trim(),
+    };
+  }
+
+  function populateCompareFilterOptions() {
+    const models = Array.from(new Set(state.allRuns.map((run) => run.model).filter(Boolean))).sort();
+    const labels = Array.from(new Set(state.allRuns.map((run) => run.label).filter(Boolean))).sort();
+    const modes = Array.from(
+      new Set(state.allRuns.map((run) => run.mode || run.artifact_kind).filter(Boolean))
+    ).sort();
+    const kinds = Array.from(
+      new Set(state.allRuns.map((run) => run.artifact_kind || run.mode).filter(Boolean))
+    ).sort();
+    setSelectOptions(
+      $("#compare-filter-model"),
+      [{ value: "", label: "全部" }, ...models.map((value) => ({ value, label: value }))],
+      true
+    );
+    setSelectOptions(
+      $("#compare-filter-label"),
+      [{ value: "", label: "全部" }, ...labels.map((value) => ({ value, label: value }))],
+      true
+    );
+    setSelectOptions(
+      $("#compare-filter-mode"),
+      [{ value: "", label: "全部" }, ...modes.map((value) => ({ value, label: value }))],
+      true
+    );
+    setSelectOptions(
+      $("#compare-filter-kind"),
+      [{ value: "", label: "全部" }, ...kinds.map((value) => ({ value, label: value }))],
+      true
+    );
+  }
+
+  function timingLevel(run) {
+    const timing = (run.capabilities && run.capabilities.timing) || "full";
+    if (timing === "full") return 2;
+    if (timing === "decode_only" || timing === "partial") return 1;
+    return 0;
+  }
+
+  function runsComparable(first, second) {
+    if (!first || !second) return false;
+    if ((first.model || "") !== (second.model || "")) return false;
+    if (
+      (first.source || "bench_store") === "bench_store" &&
+      (second.source || "bench_store") === "bench_store" &&
+      (first.mode || "") !== (second.mode || "")
+    ) {
+      return false;
+    }
+    const timingOk = Math.min(timingLevel(first), timingLevel(second)) >= 1;
+    const corrOk = Boolean(
+      first.capabilities &&
+        first.capabilities.correctness &&
+        second.capabilities &&
+        second.capabilities.correctness
+    );
+    return timingOk || corrOk;
+  }
+
+  function compareOptionLabel(run) {
+    const kind = run.artifact_kind || run.mode || "";
+    const source = run.source || "bench_store";
+    return `${run.created_at || "?"} · ${kind} · ${source} · ${run.label || ""} · ${run.run_id}`;
+  }
+
+  function populateCompareSelects(rows) {
     const baseSelect = $("#compare-baseline");
     const candSelect = $("#compare-candidate");
     const prevBase = baseSelect.value;
     const prevCand = candSelect.value;
-    setSelectOptions(baseSelect, options, true);
-    setSelectOptions(candSelect, options, true);
-    if (!prevBase && options.length) {
-      baseSelect.value = options[Math.min(1, options.length - 1)].value;
+    const baseOptions = rows.map((run) => ({ value: run.run_id, label: compareOptionLabel(run) }));
+    setSelectOptions(baseSelect, baseOptions, true);
+    const rowIds = new Set(rows.map((run) => run.run_id));
+    if (!prevBase || !rowIds.has(prevBase)) {
+      const fallback = rows.length >= 2 ? rows[1] : rows[0];
+      baseSelect.value = fallback ? fallback.run_id : "";
     }
-    if (!prevCand && options.length) {
-      candSelect.value = options[0].value;
+    const baselineRun = rows.find((run) => run.run_id === baseSelect.value);
+    const candidateRows = rows.filter(
+      (run) => run.run_id !== (baselineRun && baselineRun.run_id) && runsComparable(baselineRun, run)
+    );
+    const candOptions = candidateRows.map((run) => ({
+      value: run.run_id,
+      label: compareOptionLabel(run),
+    }));
+    setSelectOptions(candSelect, candOptions, true);
+    if (!prevCand || !candOptions.some((option) => option.value === prevCand)) {
+      candSelect.value = candOptions.length ? candOptions[0].value : "";
     }
-    if (options.length >= 2 && baseSelect.value === candSelect.value) {
-      const other = options.find((option) => option.value !== baseSelect.value);
-      if (other) candSelect.value = other.value;
+    updateCompareAvailability();
+  }
+
+  function updateCompareAvailability() {
+    const base = $("#compare-baseline").value;
+    const cand = $("#compare-candidate").value;
+    $("#compare-run").disabled = !(base && cand);
+  }
+
+  function updateCompareHint() {
+    const total = state.compareRuns.length;
+    const candCount = $("#compare-candidate").options.length;
+    const status = $("#compare-status");
+    if (!total) {
+      status.textContent = "没有符合筛选条件的 run";
+    } else if (total < 2) {
+      status.textContent = `筛选结果 ${total} 条，至少需要 2 条 run 才能对比`;
+    } else if (!candCount) {
+      status.textContent = `筛选结果 ${total} 条，但当前 baseline 下没有可比较的条目（需同模型且 timing 或输出可对齐）`;
+    } else {
+      status.textContent = `筛选结果 ${total} 条，可选 ${candCount} 个可比较的 candidate`;
+    }
+  }
+
+  async function loadCompareRuns() {
+    const status = $("#compare-status");
+    status.textContent = "加载中…";
+    try {
+      const filters = compareFilters();
+      const params = new URLSearchParams();
+      Object.entries(filters).forEach(([key, value]) => {
+        if (value) params.set(key, value);
+      });
+      const query = params.toString();
+      const rows = await api("/api/runs?limit=1000" + (query ? "&" + query : ""));
+      state.compareRuns = rows;
+      populateCompareSelects(rows);
+      updateCompareHint();
+      clear($("#compare-result"));
+    } catch (error) {
+      state.compareRuns = [];
+      populateCompareSelects([]);
+      status.textContent = `加载失败：${error.message}`;
+      clear($("#compare-result"));
     }
   }
 
@@ -1794,7 +1920,7 @@
     });
     $("#tab-runs").classList.toggle("active", view === "runs" || view === "detail");
     $("#tab-compare").classList.toggle("active", view === "compare");
-    if (view === "compare") populateCompareOptions();
+    if (view === "compare" && state.compareRuns.length === 0) loadCompareRuns();
   }
 
   function currentTheme() {
@@ -1855,6 +1981,50 @@
       $("#" + id).addEventListener("keydown", (event) => {
         if (event.key === "Enter") applyFilters();
       });
+    });
+    ["compare-filter-model", "compare-filter-label", "compare-filter-mode", "compare-filter-source", "compare-filter-kind"].forEach(
+      (id) => {
+        $("#" + id).addEventListener("change", loadCompareRuns);
+      }
+    );
+    ["compare-filter-tag", "compare-filter-commit"].forEach((id) => {
+      $("#" + id).addEventListener("keydown", (event) => {
+        if (event.key === "Enter") loadCompareRuns();
+      });
+    });
+    $("#compare-apply-filters").addEventListener("click", loadCompareRuns);
+    $("#compare-clear-filters").addEventListener("click", () => {
+      $("#compare-filter-model").value = "";
+      $("#compare-filter-label").value = "";
+      $("#compare-filter-mode").value = "";
+      $("#compare-filter-source").value = "";
+      $("#compare-filter-kind").value = "";
+      $("#compare-filter-tag").value = "";
+      $("#compare-filter-commit").value = "";
+      loadCompareRuns();
+    });
+    $("#compare-baseline").addEventListener("change", () => {
+      populateCompareSelects(state.compareRuns);
+      updateCompareHint();
+      clear($("#compare-result"));
+    });
+    $("#compare-candidate").addEventListener("change", updateCompareAvailability);
+    $("#compare-swap").addEventListener("click", () => {
+      const base = $("#compare-baseline");
+      const cand = $("#compare-candidate");
+      if (!base.value || !cand.value) return;
+      const temp = base.value;
+      base.value = cand.value;
+      populateCompareSelects(state.compareRuns);
+      // 保留交换后的 candidate（若仍兼容）
+      cand.value = temp;
+      if (!cand.value) {
+        const first = $("#compare-candidate option");
+        cand.value = first ? first.value : "";
+      }
+      updateCompareAvailability();
+      updateCompareHint();
+      clear($("#compare-result"));
     });
     $("#compare-run").addEventListener("click", runCompare);
     $("#theme-toggle").addEventListener("click", toggleTheme);

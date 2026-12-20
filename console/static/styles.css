@@ -164,6 +164,11 @@ body {
   background: var(--surface-3);
 }
 
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .btn.ghost {
   background: transparent;
 }

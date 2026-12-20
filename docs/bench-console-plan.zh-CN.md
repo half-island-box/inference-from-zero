@@ -683,7 +683,7 @@ flowchart LR
   - 服务端时序折线图（running/waiting 队列、KV 已用/缓存页、显存、前缀缓存命中率；无采样时显示空态）；
   - 请求散点图（输入 tokens vs TTFT，成功/失败双系列，最近点 hover）；
   - 配置快照 JSON、正确性 JSON、请求明细表（最多展示前 300 条，显示 ITL 中位数等）；
-- **Compare 视图**：选择 baseline/candidate 与延迟/吞吐阈值 → 调 `/api/compare` → PASS/FAIL 结论、回归指标徽标（图标+文字，不单靠颜色）、延迟（ms）与吞吐（tok/s）对比柱状图（两个独立坐标轴图表，避免混单位）、完整指标对比表（Baseline/Candidate/Delta/Delta%/状态）、配置差异表、双方正确性 JSON；
+- **Compare 视图**：顶部提供与 Runs 相同的筛选行（模型 / Label / Mode / 来源 / 类型 / Tag / Commit），筛选结果实时更新 baseline/candidate 下拉框与数量提示；candidate 仅列出与 baseline 同模型且在 timing 或 token 输出维度可比较的条目，支持交换按钮；选择 baseline/candidate 与延迟/吞吐阈值 → 调 `/api/compare` → PASS/FAIL 结论、对比模式徽标、回归指标徽标（图标+文字，不单靠颜色）、延迟（ms）与吞吐（tok/s）对比柱状图（两个独立坐标轴图表，避免混单位）、完整指标对比表（Baseline/Candidate/Delta/Delta%/状态）、配置差异表、正确性对比卡片与双方正确性 JSON；
 - **图表规范（dataviz）**：采用验证过的默认分类色板（浅色 `#257de0/#f47230/#00b894`，深色 `#338ced/#e76624/#00a888`，三系列全对通过 CVD 校验）；亮色低对比槽位通过图例文字、tooltip 与每个图表的「数据表」折叠表格提供 relief；单系列不显示图例；同一图表仅一个 y 轴；2px 折线、4px 圆角柱顶、柱间 2px 间隙、点标记表面描边；所有图表带 hover tooltip / 最近点高亮，并附可展开数据表；浅色/深色主题由 CSS 变量与 `prefers-color-scheme` 切换；
 - **安全**：所有来自后端的文本（run_id、tag、错误信息、配置值）通过 `textContent` / `createTextNode` 插入 DOM，不拼接 innerHTML。
 
@@ -739,7 +739,9 @@ flowchart LR
   - 双方都有 timing 时执行现有延迟/吞吐/失败回归对比，并附加正确性对比；
   - 任一方无 timing（如 `golden`）时 `timing_comparable=false`，跳过性能回归，`comparison_mode=correctness_only`，结果由 token 级匹配决定；
   - `correctness` 返回 `{comparable, matched, total, mismatches:[{id, first_diff, baseline_len, candidate_len}], missing_in_baseline, missing_in_candidate}`；
-  - legacy vs legacy 比较时以 `mode=legacy` 放宽不同阶段目录之间的 mode 兼容检查；`bench_store` 与 legacy 仍因 mode 不同判为不兼容；
+  - legacy vs legacy 比较时以 `mode=legacy` 放宽不同阶段目录之间的 mode 兼容检查；同模型跨来源（`bench_store` vs legacy continuous/bench-hf）以 `mode=comparable` 允许性能对比；
+  - 若双方既无共同 timing 又无可对齐的 token 输出（如 `bench_store` vs 纯 `golden`），返回 `comparison_mode=none` 并在 `incompatibilities` 说明原因、`passed=false`；
+  - 前端按同样的兼容规则过滤 candidate 下拉框，确保筛选后选出的 baseline/candidate 组合都可以成功完成对比；
   - 响应新增 `timing_comparable`、`comparison_mode`、`capabilities`。
 
 **前端扩展**

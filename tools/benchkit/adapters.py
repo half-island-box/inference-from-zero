@@ -567,10 +567,17 @@ def compare_artifacts(
     candidate: Mapping[str, Any],
     thresholds: RegressionThresholds | None = None,
 ) -> dict[str, Any]:
-    both_legacy = (
-        baseline.get("source") == "legacy_json" and candidate.get("source") == "legacy_json"
-    )
-    mode_override = "legacy" if both_legacy else None
+    base_source = baseline.get("source")
+    cand_source = candidate.get("source")
+    both_legacy = base_source == "legacy_json" and cand_source == "legacy_json"
+    cross_source = base_source != cand_source
+    if both_legacy:
+        mode_override = "legacy"
+    elif cross_source:
+        # 同模型跨来源（如 bench_store serving vs legacy continuous/bench-hf）允许按性能对比
+        mode_override = "comparable"
+    else:
+        mode_override = None
     base_record = artifact_to_run_record(baseline, mode_override=mode_override)
     cand_record = artifact_to_run_record(candidate, mode_override=mode_override)
     result: CompareResult = compare_runs(base_record, cand_record, thresholds)
@@ -607,6 +614,13 @@ def compare_artifacts(
         comparison_mode = "correctness_only"
     else:
         comparison_mode = "none"
+    has_comparable_dimension = timing_comparable or bool(correctness.get("comparable"))
+    if not has_comparable_dimension:
+        comparison_mode = "none"
+        data["compatible"] = False
+        message = "no comparable metrics or correctness outputs (missing timing or token outputs)"
+        if message not in data.get("incompatibilities", []):
+            data.setdefault("incompatibilities", []).append(message)
     data["timing_comparable"] = timing_comparable
     data["comparison_mode"] = comparison_mode
     data["passed"] = bool(data.get("compatible", True) and perf_ok and correctness_ok)

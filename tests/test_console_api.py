@@ -475,4 +475,19 @@ def test_legacy_artifacts_listed_filtered_detailed_and_compared(tmp_path: Path) 
             "candidate": "legacy-continuous-continuous__Qwen__M",
         },
     ).json()
-    assert store_vs_legacy["compatible"] is False
+    assert store_vs_legacy["compatible"] is True
+    assert store_vs_legacy["timing_comparable"] is True
+    assert store_vs_legacy["comparison_mode"] == "performance"
+
+    store_vs_golden = client.get(
+        "/api/compare",
+        params={
+            "baseline": "run-store",
+            "candidate": "legacy-golden-golden__Qwen__M",
+        },
+    )
+    assert store_vs_golden.status_code == 200
+    golden_data = store_vs_golden.json()
+    assert golden_data["compatible"] is False
+    assert golden_data["comparison_mode"] == "none"
+    assert any("no comparable metrics" in item for item in golden_data["incompatibilities"])
