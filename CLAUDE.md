@@ -167,7 +167,7 @@ python -m tools.benchkit.runner --profile offline --mode offline \
     --append-log --log-stage 6
 python -m tools.benchkit.compare --bench-dir out/bench --baseline latest --candidate <run_id>
 # P4：启动只读 Web 控制台；先跑 runner 生成示例数据（--append-log 兼容）
-python -m console.server --bench-dir out/bench --host 127.0.0.1 --port 8000
+python -m console.server --host 127.0.0.1 --port 8000
 # 旧入口仍可用：压测落盘（SQLite + JSON）+ 采样 /stats + 追加实验日志
 python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
     --num-requests 20 --concurrency 20 --input-len 256 --output-len 32 \

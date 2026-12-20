@@ -232,6 +232,22 @@ def test_compare_endpoint_and_thresholds(tmp_path: Path) -> None:
     assert client.get("/api/compare", params={"baseline": "base"}).status_code == 422
 
 
+def test_default_root_resolves_out_and_nested_bench(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "bench")
+    store.save(_run_record("run-nested"))
+    client = TestClient(create_app(tmp_path))
+    health = client.get("/api/health").json()
+    assert health["has_store"] is True
+    assert health["store_dir"] == str(tmp_path / "bench")
+    assert [row["run_id"] for row in client.get("/api/runs").json()] == ["run-nested"]
+    assert client.get("/api/runs/run-nested").status_code == 200
+
+    direct = tmp_path / "direct"
+    RunStore(direct).save(_run_record("run-direct"))
+    direct_client = TestClient(create_app(direct))
+    assert [row["run_id"] for row in direct_client.get("/api/runs").json()] == ["run-direct"]
+
+
 def test_empty_bench_dir_is_readonly(tmp_path: Path) -> None:
     empty = tmp_path / "empty"
     client = TestClient(create_app(empty))
@@ -278,7 +294,7 @@ def test_frontend_js_syntax_and_dom_ids() -> None:
 
 def test_cli_parse_args() -> None:
     defaults = parse_args([])
-    assert defaults.bench_dir == Path("out/bench")
+    assert defaults.bench_dir == Path("out")
     assert defaults.host == "127.0.0.1"
     assert defaults.port == 8000
     custom = parse_args(["--bench-dir", "/tmp/bench", "--host", "0.0.0.0", "--port", "9000"])

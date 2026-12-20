@@ -1,4 +1,4 @@
-"""Bench Web 控制台 API（P4）：只读读取 out/bench 并服务单页前端。"""
+"""Bench Web 控制台 API（P4）：只读读取 bench 数据（默认 out，自动识别 out/bench）并服务单页前端。"""
 
 from __future__ import annotations
 
@@ -17,15 +17,25 @@ _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 class ConsoleBackend:
-    def __init__(self, bench_dir: str | Path = "out/bench") -> None:
+    def __init__(self, bench_dir: str | Path = "out") -> None:
         self.bench_dir = Path(bench_dir)
 
     @property
+    def store_dir(self) -> Path:
+        """解析实际数据目录：优先传入目录本身，其次其下的 bench/ 子目录。"""
+        if (self.bench_dir / "runs.sqlite3").exists():
+            return self.bench_dir
+        nested = self.bench_dir / "bench"
+        if (nested / "runs.sqlite3").exists():
+            return nested
+        return self.bench_dir
+
+    @property
     def has_store(self) -> bool:
-        return (self.bench_dir / "runs.sqlite3").exists()
+        return (self.store_dir / "runs.sqlite3").exists()
 
     def _store(self) -> RunStore:
-        return RunStore(self.bench_dir)
+        return RunStore(self.store_dir)
 
     def list_runs(
         self,
@@ -57,11 +67,12 @@ class ConsoleBackend:
         return {
             "status": "ok",
             "bench_dir": str(self.bench_dir),
+            "store_dir": str(self.store_dir),
             "has_store": self.has_store,
         }
 
 
-def create_app(bench_dir: str | Path = "out/bench") -> FastAPI:
+def create_app(bench_dir: str | Path = "out") -> FastAPI:
     backend = ConsoleBackend(bench_dir)
     app = FastAPI(title="inference-from-zero Bench Console", version="0.1.0")
     app.state.backend = backend
@@ -136,7 +147,12 @@ app = create_app()
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Bench Web 控制台（只读）")
-    parser.add_argument("--bench-dir", type=Path, default=Path("out/bench"))
+    parser.add_argument(
+        "--bench-dir",
+        type=Path,
+        default=Path("out"),
+        help="bench 数据目录（默认 out；若其下有 bench/runs.sqlite3 会自动识别）",
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     return parser.parse_args(argv)

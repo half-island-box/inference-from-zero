@@ -657,7 +657,7 @@ flowchart LR
 
 ### 9.2 后端 API（`console/server.py`）
 
-- `create_app(bench_dir="out/bench") -> FastAPI`：工厂函数，测试可传入临时目录；模块级 `app = create_app()` 供 uvicorn 直接加载；
+- `create_app(bench_dir="out") -> FastAPI`：工厂函数，默认传入 `out`（若直接包含 `runs.sqlite3` 则使用该目录，否则自动识别其下的 `bench/runs.sqlite3`）；测试可传入临时目录；模块级 `app = create_app()` 供 uvicorn 直接加载；
 - `ConsoleBackend`：`has_store` 检查 `runs.sqlite3` 是否存在（不存在时列表返回空、详情 404，不创建数据库）；`list_runs()` 复用 `RunStore.list_runs`；`get_record()` 复用 `RunStore.get`；
 - 路由：
 
@@ -669,7 +669,7 @@ flowchart LR
 | `GET /api/compare` | 查询参数 `baseline/candidate/latency_threshold/throughput_threshold`；复用 `compare.compare_runs`，附加 `baseline_meta/candidate_meta` 与双方 `correctness`；缺失 run 返回 404 |
 | `GET /`、`/static/*` | 返回单页 `index.html` 与静态资源 |
 
-- CLI：`python -m console.server --bench-dir out/bench --host 127.0.0.1 --port 8000`，默认只绑定本机；
+- CLI：`python -m console.server --host 127.0.0.1 --port 8000`，默认只绑定本机；
 - 路由全部只读（GET），不提供任何写入/删除接口；
 - `RunStore.list_runs` 同步扩展了 `mode`、`git_commit` SQL 过滤，并在返回行中加入 `summary` 字段供控制台展示 goodput/稳态吞吐。
 
@@ -700,7 +700,7 @@ pytest tests/test_console_api.py -q
 # GPU 主机或本地：生成示例 run -> 启动控制台预览
 python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
     --append-log --log-stage 6 --log-note "P4 console demo"
-python -m console.server --bench-dir out/bench --host 127.0.0.1 --port 8000
+python -m console.server --host 127.0.0.1 --port 8000
 # 浏览器打开 http://127.0.0.1:8000/
 ```
 

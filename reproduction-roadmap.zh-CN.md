@@ -2068,7 +2068,7 @@ flowchart LR
     UI --> V3["Compare：PASS/FAIL + 回归 + 对比图 + 指标表 + 配置差异"]
 ```
 
-- `console/server.py`：FastAPI 工厂 `create_app(bench_dir)`，只读路由 `/api/health`、`/api/runs`（model/label/mode/commit/tag/limit）、`/api/runs/{run_id}`、`/api/compare`（阈值参数），静态资源 `GET /`、`/static/*`；空目录不创建 DB；CLI `python -m console.server --bench-dir out/bench --port 8000`（默认 `127.0.0.1`）；
+- `console/server.py`：FastAPI 工厂 `create_app(bench_dir)`，只读路由 `/api/health`、`/api/runs`（model/label/mode/commit/tag/limit）、`/api/runs/{run_id}`、`/api/compare`（阈值参数），静态资源 `GET /`、`/static/*`；空目录不创建 DB；CLI `python -m console.server --port 8000`（默认 `127.0.0.1`；数据目录默认 `out`，自动识别 `out/bench`）；
 - `console/static/`：原生 JS + SVG 图表，零外部依赖/无构建；统一浅色/深色 CSS 变量与验证过的色板；图表带 hover tooltip、可展开数据表和键盘可达的表格行；
 - 详情图表：延迟分位分组柱状、队列/KV/显存/缓存命中率折线、输入 tokens vs TTFT 散点；Compare 使用两个独立单位图表（ms / tok/s）并展示回归徽标。
 
@@ -2079,5 +2079,5 @@ pytest tests/test_console_api.py -q
 # 生成示例数据并启动控制台；--append-log 兼容
 python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
     --append-log --log-stage 6 --log-note "P4 console demo"
-python -m console.server --bench-dir out/bench --host 127.0.0.1 --port 8000
+python -m console.server --host 127.0.0.1 --port 8000
 ```
