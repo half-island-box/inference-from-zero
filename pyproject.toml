@@ -26,8 +26,11 @@ dev = [
     "black>=24.0",
     "ruff>=0.11.0",
     "mypy>=1.10",
+    "aiohttp>=3.9",
     "modelscope",
 ]
+# Bench 闭环：异步压测客户端（仅 tools/bench 与相关测试需要）
+bench = ["aiohttp>=3.9"]
 modelscope = ["modelscope"]
 # 阶段 7：FlashInfer 后端，仅在 Linux + NVIDIA GPU 上可安装
 flashinfer = ["flashinfer-python>=0.5.3"]

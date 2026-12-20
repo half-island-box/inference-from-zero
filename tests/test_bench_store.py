@@ -1,0 +1,114 @@
+"""RunStore：SQLite + 产物文件的保存、读取、筛选与覆盖。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from tools.benchkit.schema import MetricSummary, RequestRecord, RunMeta, RunRecord
+from tools.benchkit.store import RunStore
+
+
+def _make_record(
+    run_id: str,
+    *,
+    created_at: str = "2026-12-20T12:00:00Z",
+    model: str = "Qwen/Qwen3-0.6B",
+    label: str = "serving",
+    tags: list[str] | None = None,
+    ok: int = 2,
+) -> RunRecord:
+    return RunRecord(
+        meta=RunMeta(
+            run_id=run_id,
+            created_at=created_at,
+            label=label,
+            mode="serving",
+            model=model,
+            git_commit="abc1234",
+            tags=tags or [],
+            notes="note",
+        ),
+        config={"concurrency": 2, "input_len": 16, "output_len": 4},
+        summary=MetricSummary(
+            ok=ok,
+            failed=0,
+            total=ok,
+            wall_time_s=1.0,
+            ttft_ms={"p50": 10.0, "p90": 12.0, "p99": 15.0},
+            itl_ms={"p50": 2.0, "p90": 3.0, "p99": 4.0},
+            tpot_ms={"p50": 2.5, "p90": 3.5, "p99": 4.5},
+            e2el_ms={"p50": 50.0, "p90": 60.0, "p99": 70.0},
+            input_tokens=32,
+            output_tokens=64,
+            output_throughput_tok_s=64.0,
+            total_throughput_tok_s=96.0,
+            request_throughput_rps=2.0,
+            goodput={"good_requests": ok, "slo_attainment": 1.0},
+        ),
+        requests=[
+            RequestRecord(
+                index=0,
+                ok=True,
+                latency_ms=50.0,
+                ttft_ms=10.0,
+                itl_ms=[2.0, 3.0],
+                output_tokens=3,
+            )
+        ],
+        server_stats=[{"t_s": 0.0, "num_running_reqs": 1}],
+        correctness={"matched": 1, "total": 1},
+    )
+
+
+def test_save_get_roundtrip_and_artifacts(tmp_path: Path) -> None:
+    store = RunStore(tmp_path)
+    record = _make_record("run-a", tags=["stage6", "baseline"])
+    artifact_dir = store.save(record)
+
+    assert artifact_dir == tmp_path / "runs" / "run-a"
+    for name in ("config.json", "metrics.json", "requests.jsonl", "server_stats.jsonl"):
+        assert (artifact_dir / name).exists()
+    assert store.db_path.exists()
+
+    restored = store.get("run-a")
+    assert restored is not None
+    assert restored == record
+    assert store.get("missing") is None
+
+
+def test_list_runs_filters_and_order(tmp_path: Path) -> None:
+    store = RunStore(tmp_path)
+    store.save(_make_record("run-old", created_at="2026-12-19T12:00:00Z", model="m1", tags=["a"]))
+    store.save(
+        _make_record(
+            "run-new",
+            created_at="2026-12-20T12:00:00Z",
+            model="m2",
+            label="offline",
+            tags=["b"],
+        )
+    )
+    store.save(
+        _make_record("run-mid", created_at="2026-12-20T00:00:00Z", model="m1", tags=["a", "b"])
+    )
+
+    all_runs = store.list_runs()
+    assert [run["run_id"] for run in all_runs] == ["run-new", "run-mid", "run-old"]
+    assert all_runs[0]["tags"] == ["b"]
+    assert all_runs[0]["ttft_p50_ms"] == 10.0
+    assert all_runs[0]["output_throughput_tok_s"] == 64.0
+
+    assert [r["run_id"] for r in store.list_runs(model="m1")] == ["run-mid", "run-old"]
+    assert [r["run_id"] for r in store.list_runs(label="offline")] == ["run-new"]
+    assert [r["run_id"] for r in store.list_runs(tag="b")] == ["run-new", "run-mid"]
+    assert [r["run_id"] for r in store.list_runs(limit=1)] == ["run-new"]
+
+
+def test_resave_replaces_existing_run(tmp_path: Path) -> None:
+    store = RunStore(tmp_path)
+    store.save(_make_record("run-a", ok=2))
+    store.save(_make_record("run-a", ok=5))
+
+    runs = store.list_runs()
+    assert len(runs) == 1
+    assert runs[0]["ok"] == 5

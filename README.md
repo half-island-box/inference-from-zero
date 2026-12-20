@@ -15,6 +15,7 @@
 | 4 分块预填充 | 代码与 CPU 测试完成，待在 GPU 上验收 | `scheduler/prefill.py` + `--max-prefill-length` + `--sched-policy` |
 | 5 前缀缓存 | 代码与 CPU 测试完成，待在 GPU 上验收 | `kvcache/radix_cache.py` + `--cache-type radix` |
 | 6 服务化 | 代码与 CPU 测试完成，待在 GPU 上验收 | `message/` + `tokenizer/` + `server/` + `scheduler/io.py` + `python -m minisgl` |
+| Bench 闭环 P1 | 数据协议 + 结构化落盘 + 异步客户端（CPU 测试完成） | `tools/benchkit/` + `scripts/bench_serving.py --record` |
 
 ## 环境要求
 
@@ -321,6 +322,31 @@ python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 128 \
     --attn auto --cache-type radix --max-running-requests 50 --port 1919
 ```
 
+## Bench 闭环（P1）
+
+方案文档：[docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 提供压测结果的数据协议、异步流式客户端与结构化落盘：
+
+- `tools/benchkit/schema.py`：`RunRecord` / `RequestRecord` / `MetricSummary`（`schema_version=1`）；
+- `tools/benchkit/datasets.py`：合成 prompt 与请求体；
+- `tools/benchkit/client.py`：aiohttp 异步流式客户端，采集 TTFT / ITL / TPOT / E2EL、支持并发限制与 warmup；
+- `tools/benchkit/aggregate.py`：百分位、吞吐、TPOT、goodput（`--slo ttft=500,tpot=50,e2el=3000`）；
+- `tools/benchkit/store.py`：SQLite 索引 `out/bench/runs.sqlite3` + `out/bench/runs/<run_id>/*.json(l)`；
+- `scripts/bench_serving.py`：`--record` 落盘，保留 `--append-log` 写 `experiments/log.md`。
+
+```bash
+uv pip install -e ".[dev]" --torch-backend=cu128   # 已包含 aiohttp
+
+# 压测 + 落盘 + 写 log.md 阶段 6
+python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
+    --num-requests 20 --concurrency 20 --input-len 256 --output-len 32 \
+    --slo ttft=500,tpot=50,e2el=3000 --record --append-log --log-stage 6
+
+# CPU 单测（假 SSE 服务端）
+pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
+       tests/test_bench_store.py tests/test_bench_client.py \
+       tests/test_bench_serving.py -q
+```
+
 ## 采样语义（后续所有阶段复用）
 
 - 每条请求最多生成 `max_tokens` 个 token；
@@ -351,7 +377,10 @@ scripts/
   generate_continuous.py # 阶段 3–5 连续批处理 / 分块预填充 / 前缀缓存生成与压测
   bench_serving.py       # 阶段 6 服务端并发压测（TTFT / ITL / 吞吐）
   compare_serving.py     # 阶段 6 服务端与离线 LLM.generate 一致性对比
+docs/
+  bench-console-plan.zh-CN.md # Bench 闭环与 Web 控制台方案
 tools/
+  benchkit/              # Bench 闭环：schema / client / datasets / aggregate / store
   reference_hf.py        # 黄金基线：greedy 生成 + logits
   compare.py             # 与基线对比（token 精确 / logits 容差）
   bench.py               # TTFT / ITL / 吞吐 / 峰值显存
@@ -387,7 +416,12 @@ tests/
   test_tokenizer_worker.py # tokenizer worker 主循环（CPU）
   test_scheduler_result_hook.py # result_sink / retain_states / 消息入口（CPU）
   test_server_args.py    # 服务端参数与 ZMQ 地址归属（CPU）
-  test_bench_serving.py  # 压测脚本工具函数（CPU）
+  test_bench_serving.py  # 压测脚本工具函数与 --record 端到端（CPU）
+  test_bench_schema.py   # Bench RunRecord 序列化协议（CPU）
+  test_bench_aggregate.py # Bench 百分位/吞吐/TPOT/goodput（CPU）
+  test_bench_store.py    # Bench SQLite + 产物落盘（CPU）
+  test_bench_client.py   # Bench 异步流式客户端（CPU 假 SSE 服务）
+  fake_openai_server.py  # 测试用假 OpenAI 兼容服务
   test_model_dir.py      # 模型下载目录解析（CPU）
   test_memory.py         # 显存统计绑定设备（CPU）
 experiments/log.md       # 实验记录

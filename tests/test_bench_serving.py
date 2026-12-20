@@ -53,3 +53,99 @@ def test_summarize_reports_failures() -> None:
     assert summary["failed"] == 1
     assert summary["first_error"] == "boom"
     assert summary["tokens"] == 3
+
+
+def test_record_and_append_log_end_to_end(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import pytest
+
+    pytest.importorskip("aiohttp")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from fake_openai_server import fake_openai_server
+
+    from tools.benchkit.store import RunStore
+
+    bench_dir = tmp_path / "bench"
+    log_path = tmp_path / "log.md"
+    with fake_openai_server(tokens=("A", "B", "C"), token_delay_s=0.002) as server:
+        rc = bench.main(
+            [
+                "--base-url",
+                server.base_url,
+                "--num-requests",
+                "2",
+                "--concurrency",
+                "2",
+                "--input-len",
+                "20",
+                "--output-len",
+                "3",
+                "--record",
+                "--bench-dir",
+                str(bench_dir),
+                "--run-label",
+                "serving",
+                "--tag",
+                "ci",
+                "--append-log",
+                "--log-path",
+                str(log_path),
+                "--log-stage",
+                "6",
+                "--log-note",
+                "e2e",
+            ]
+        )
+    assert rc == 0
+
+    store = RunStore(bench_dir)
+    runs = store.list_runs()
+    assert len(runs) == 1
+    row = runs[0]
+    assert row["label"] == "serving"
+    assert row["tags"] == ["ci"]
+    assert row["ok"] == 2 and row["failed"] == 0
+    assert row["output_throughput_tok_s"] > 0
+
+    run_id = row["run_id"]
+    for name in ("config.json", "metrics.json", "requests.jsonl", "server_stats.jsonl"):
+        assert (bench_dir / "runs" / run_id / name).exists()
+    record = store.get(run_id)
+    assert record is not None
+    assert record.meta.notes == "e2e"
+    assert record.config["concurrency"] == 2
+    assert len(record.requests) == 2
+    assert record.summary.output_tokens == 6
+
+    log_text = log_path.read_text(encoding="utf-8")
+    assert "服务化压测" in log_text
+    assert run_id in log_text
+
+
+def test_record_failed_run_exit_code(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import pytest
+
+    pytest.importorskip("aiohttp")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from fake_openai_server import fake_openai_server
+
+    from tools.benchkit.store import RunStore
+
+    bench_dir = tmp_path / "bench"
+    with fake_openai_server(mode="error", status=503) as server:
+        rc = bench.main(
+            [
+                "--base-url",
+                server.base_url,
+                "--num-requests",
+                "1",
+                "--concurrency",
+                "1",
+                "--record",
+                "--bench-dir",
+                str(bench_dir),
+            ]
+        )
+    assert rc == 1
+    runs = RunStore(bench_dir).list_runs()
+    assert len(runs) == 1
+    assert runs[0]["failed"] == 1

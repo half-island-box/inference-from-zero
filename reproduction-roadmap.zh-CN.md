@@ -1364,6 +1364,59 @@ flowchart TB
 
 > 本次接入 FlashInfer（`fi`）与 FlashAttention（`fa`，`sgl_kernel.flash_attn`）；TensorRT-LLM 后端留待后续补齐。FI 支持 `page_size ∈ {1,16,32,64,128}`，其它页大小会显式报错；`auto` 模式在不支持时回退 `torch`。FA 按 `page_size` 切页表并除以 `page_size` 得到页号，`--attn fa` 可直接使用；`HybridBackend` 已就绪，可用 `--attn fa,fi` 让 prefill 走 FA、decode 走 FI。
 
+**阶段架构图（bench 实现）**
+
+```mermaid
+flowchart TB
+    subgraph CLI["scripts/generate_continuous.py · 离线压测"]
+        ARGS["parse_args<br/>--attn torch|fi|fa|auto|prefill,decode<br/>--page-size / --num-pages / --cache-type<br/>--bench-num-requests / --bench-input-len / --bench-output-len<br/>--bench-mixed / --bench-serial / --bench-long-input-len / --bench-shared-prefix<br/>--warmup / --seed / --append-log --log-stage"]
+        MAIN{"bench_num_requests > 0 ?"}
+        ARGS --> MAIN
+        MAIN -- "是" --> MAKE["_make_bench_requests<br/>random.Random(seed) 生成固定 token ids<br/>shared prefix + 首条长 prompt + mixed 长度 1/4..L<br/>SamplingParams(max_tokens=output_len, ignore_eos=True)"]
+        MAIN -- "否" --> GEN["run_generation<br/>PROMPTS 生成 + 输出 golden.json / logits.npz"]
+    end
+
+    subgraph LLM["LLM / Engine / Scheduler（与生成路径共用）"]
+        CTOR["LLM(...)<br/>page_size / num_pages / cache_type<br/>attention_backend=args.attn<br/>record_prefill_logits = not bench"]
+        ATT["create_attention_backend<br/>torch / fi / fa / auto / HybridBackend"]
+        SCHED["Scheduler 连续批处理<br/>chunked prefill / radix cache / sampler"]
+        STATE["RequestState<br/>arrival_time / token_times<br/>ttft_ms = 首 token - 到达<br/>itl_ms = 相邻 token 时间差"]
+        BACK["Engine forward<br/>store_kv → attention 后端"]
+        CTOR --> ATT --> BACK
+        CTOR --> SCHED --> BACK
+        SCHED --> STATE
+    end
+
+    subgraph BENCH["run_bench · 计时与统计"]
+        WARM["_warmup<br/>固定 32 token prompt，max_tokens=1<br/>不计时"]
+        RUN["并发：一次 llm.generate(prompts, params)<br/>perf_counter 计 wall_s + CUDA synchronize<br/>scheduler.check_integrity()"]
+        SUM["_summarize<br/>TTFT p50/p95、ITL p50/p99<br/>throughput = output tokens / wall_s<br/>peak_memory_gb"]
+        SERIAL["--bench-serial：逐条 llm.generate([prompt])<br/>同样汇总，计算 并发/串行 加速比"]
+        FMT["format_bench_entry<br/>_log_header：commit / GPU / 模型 / KV 配置 / attn / warmup<br/>+ 并发/串行指标表 + 相对加速"]
+        WARM --> RUN --> SUM --> FMT
+        SUM --> SERIAL --> FMT
+    end
+
+    subgraph SVBENCH["scripts/bench_serving.py · 服务化压测"]
+        SCLI["ClientConfig<br/>--base-url / --num-requests / --concurrency<br/>--input-len / --output-len / --warmup / --record"]
+        CLIENT["tools/benchkit.client.run_requests<br/>aiohttp 异步 SSE 流式<br/>记录每请求 TTFT / ITL"]
+        AGG["tools/benchkit.aggregate.summarize<br/>百分位 / 吞吐 / goodput（可选 SLO）"]
+        REC["RunStore --record<br/>out/bench 落盘"]
+        SCLI --> CLIENT --> AGG --> REC
+    end
+
+    MAIN -- "run_bench(args, llm, meta)" --> WARM
+    MAKE --> WARM
+    CTOR --> MAKE
+    MAIN -. "LLM 构造" .-> CTOR
+    RUN -. "提交请求" .-> SCHED
+    STATE -. "结果字段" .-> SUM
+    FMT --> LOG["tools/logbook.insert_log_entry<br/>--append-log → experiments/log.md 阶段 N"]
+    AGG --> LOG
+```
+
+> 阶段 7 用离线 bench 对比后端：`torch` / `fi` / `fa` 固定同一 `--page-size`、`--num-pages`、输入输出长度与 `--seed`，只切换 `--attn`，通过每轮打印并写入日志的 TTFT/ITL/吞吐/峰值显存比较；`--bench-serial` 提供串行基线。`--warmup` 在计时前用 `max_tokens=1` 的小请求预热后端与 KV 池，`reset_peak_memory` 在计时前清空显存统计峰值，`_meta` 与 `_log_header` 记录 commit、GPU、page_size、num_pages、cache_type、attn 与调度参数保证结果可复现。服务化路径复用阶段 6 的 `bench_serving.py`，与服务端进程通过 HTTP SSE 通信，用于验证切换 `--attn auto`（应选中 `fi`）后的服务端指标。
+
 **测试命令**
 
 ```bash
@@ -1872,3 +1925,40 @@ core.py
 - 可选：一篇复现博客，讲清楚"每个优化解决了什么问题、代价是什么"。
 
 > 判断是否真正掌握的标志：关掉参考代码，你能在白板上画出一次请求从 API 到 token 输出的完整路径，并解释每一步为什么这样设计、瓶颈在哪里、如何测量。
+
+---
+
+## 附录 A：Bench 闭环（P1，阶段外扩展）
+
+方案文档见 [docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 只做数据协议、异步流式客户端、汇总指标与结构化落盘，不依赖 GPU。
+模块职责、压测时序、数据模型与存储 schema 详见方案文档 §6「P1 已实现架构」。
+
+```mermaid
+flowchart LR
+    A["scripts/bench_serving.py<br/>--record / --append-log"] -->|ClientConfig| B["tools/benchkit/client.py<br/>aiohttp 异步 SSE"]
+    B --> C["RequestRecord<br/>TTFT / ITL / token 数"]
+    C --> D["tools/benchkit/aggregate.py<br/>百分位 / TPOT / 吞吐 / goodput"]
+    D --> E["MetricSummary"]
+    C --> G["RunRecord"]
+    E --> G
+    G --> H["tools/benchkit/store.py<br/>out/bench/runs.sqlite3"]
+    G --> I["out/bench/runs/&lt;run_id&gt;/<br/>config.json / metrics.json<br/>requests.jsonl / server_stats.jsonl"]
+    A -->|--append-log| J["experiments/log.md"]
+```
+
+产物：`out/bench/runs.sqlite3` 存索引与核心 KPI，`out/bench/runs/<run_id>/` 存明细；`run_id` 形如
+`20261220T120000Z-e906eef-serving-c32-in256-out32`。`RequestRecord` 记录 `start_s/end_s/latency_ms/ttft_ms/itl_ms/output_tokens/input_tokens/finish_reason/error`；
+`MetricSummary` 提供 p50/p90/p99（TTFT/ITL/TPOT/E2EL）、输出/总吞吐、请求吞吐与可选 goodput。
+
+```bash
+# CPU 单测（假 SSE 服务端，无需 GPU 与模型）
+pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
+       tests/test_bench_store.py tests/test_bench_client.py \
+       tests/test_bench_serving.py -q
+
+# GPU 主机：压测 + 落盘 + 追加 log.md（--slo 可选）
+python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
+    --num-requests 20 --concurrency 20 --input-len 256 --output-len 32 \
+    --slo ttft=500,tpot=50,e2el=3000 --record --append-log --log-stage 6 \
+    --log-note "P1 bench 落盘"
+```
