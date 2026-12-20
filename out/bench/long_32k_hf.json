@@ -1,0 +1,72 @@
+{
+  "kind": "bench",
+  "backend": "hf",
+  "created_at": "2026-11-24T11:55:32.505809+00:00",
+  "meta": {
+    "model": "Qwen/Qwen3-0.6B",
+    "model_path": "/home/ubuntu/data/models/Qwen--Qwen3-0.6B/snapshots/master",
+    "dtype": "bfloat16",
+    "device": "cuda:5",
+    "attn_implementation": null,
+    "torch_version": "2.11.0+cu128",
+    "transformers_version": "4.57.3",
+    "cuda_device": null,
+    "num_parameters": 596049920,
+    "eos_token_id": 151645
+  },
+  "config": {
+    "seed": 0,
+    "warmup": 1
+  },
+  "summary": {
+    "load": {
+      "name": "long_32k",
+      "input_lens": [
+        32768
+      ],
+      "output_lens": [
+        16
+      ],
+      "shared_prefix": 0,
+      "description": "超长 prompt ×1：验证分块预填充与显存压力"
+    },
+    "requests": 1,
+    "total_output_tokens": 16,
+    "wall_s": 5.793341491371393,
+    "ttft_ms": {
+      "p50": 5213.701380416751,
+      "p95": 5213.701380416751
+    },
+    "itl_ms": {
+      "p50": 39.03246484696865,
+      "p95": 49.4050657376647,
+      "p99": 49.97696530073881
+    },
+    "throughput_output_tokens_per_s": 2.7617912777678324,
+    "peak_memory_gb": 0.0
+  },
+  "per_request": [
+    {
+      "ttft_ms": 5213.701380416751,
+      "itl_ms": [
+        43.96852198988199,
+        42.133331298828125,
+        36.58518195152283,
+        43.68424229323864,
+        48.288242891430855,
+        32.746460288763046,
+        39.03246484696865,
+        50.11994019150734,
+        32.69045613706112,
+        35.6751112267375,
+        49.09869097173214,
+        35.285111516714096,
+        32.857123762369156,
+        42.20050945878029,
+        14.598818495869637
+      ],
+      "output_tokens": 16,
+      "stop_reason": "length"
+    }
+  ]
+}

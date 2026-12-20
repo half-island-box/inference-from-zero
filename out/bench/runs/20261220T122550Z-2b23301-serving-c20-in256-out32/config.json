@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "meta": {
+    "run_id": "20261220T122550Z-2b23301-serving-c20-in256-out32",
+    "created_at": "2026-12-20T12:25:50Z",
+    "label": "serving",
+    "mode": "serving",
+    "model": "Qwen/Qwen3-0.6B",
+    "git_commit": "2b23301 (dirty)",
+    "tags": [],
+    "notes": "P2 server stats"
+  },
+  "config": {
+    "base_url": "http://127.0.0.1:1919",
+    "model": "Qwen/Qwen3-0.6B",
+    "num_requests": 20,
+    "concurrency": 20,
+    "input_len": 256,
+    "output_len": 32,
+    "stream": true,
+    "warmup": 0,
+    "timeout_s": 600.0,
+    "temperature": 0.0,
+    "ignore_eos": true,
+    "device": "cuda",
+    "slo_ms": null,
+    "sample_interval_s": 0.2
+  },
+  "correctness": null
+}
