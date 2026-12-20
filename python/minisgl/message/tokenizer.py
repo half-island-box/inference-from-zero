@@ -38,6 +38,8 @@ class DetokenizeMsg(BaseTokenizerMsg):
     finished: bool
     # True 表示这个 token 只用于结束（EOS / 被中止），不要输出到文本
     skip_token: bool = False
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
 
 
 @dataclass

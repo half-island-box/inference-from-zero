@@ -13,6 +13,7 @@ from .utils import PendingReq
 
 if TYPE_CHECKING:
     from minisgl.kvcache import BaseCacheHandle
+    from minisgl.metrics import SchedulerStats
 
     from .cache import CacheManager
     from .decode import DecodeManager
@@ -41,6 +42,7 @@ class PrefillAdder:
     cache_manager: CacheManager
     table_manager: TableManager
     max_seq_len: int
+    stats: SchedulerStats | None = None
 
     def _estimate(self, pending: PendingReq, cached_len: int) -> tuple[int, int]:
         """返回 (输出长度, 需预留的 token 数)，预留里包含页尾浪费。"""
@@ -70,6 +72,10 @@ class PrefillAdder:
         table_idx = self.table_manager.allocate()
         if cached_len > 0:
             self.table_manager.page_table[table_idx, :cached_len] = handle.get_matched_indices()
+        if self.stats is not None:
+            self.stats.record_prefill_admission(
+                prompt_tokens=len(pending.input_ids), cached_tokens=cached_len
+            )
         return handle, table_idx
 
     def _make_req(
@@ -124,6 +130,7 @@ class PrefillManager:
     max_seq_len: int
     max_extend_tokens: int = 8192
     pending_list: list[PendingReq] = field(default_factory=list)
+    stats: SchedulerStats | None = None
 
     def __post_init__(self) -> None:
         if self.max_extend_tokens < 1:
@@ -144,6 +151,7 @@ class PrefillManager:
             cache_manager=self.cache_manager,
             table_manager=self.table_manager,
             max_seq_len=self.max_seq_len,
+            stats=self.stats,
         )
         reqs: list[Req] = []
         chunked_list: list[PendingReq] = []

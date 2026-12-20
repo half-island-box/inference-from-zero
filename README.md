@@ -16,6 +16,7 @@
 | 5 前缀缓存 | 代码与 CPU 测试完成，待在 GPU 上验收 | `kvcache/radix_cache.py` + `--cache-type radix` |
 | 6 服务化 | 代码与 CPU 测试完成，待在 GPU 上验收 | `message/` + `tokenizer/` + `server/` + `scheduler/io.py` + `python -m minisgl` |
 | Bench 闭环 P1 | 数据协议 + 结构化落盘 + 异步客户端（CPU 测试完成） | `tools/benchkit/` + `scripts/bench_serving.py --record` |
+| Bench 闭环 P2 | 服务端 `/stats` + `/metrics`、真实 usage、压测采样（CPU 测试完成） | `python/minisgl/metrics/` + `tools/benchkit/sampler.py` |
 
 ## 环境要求
 
@@ -322,7 +323,7 @@ python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 128 \
     --attn auto --cache-type radix --max-running-requests 50 --port 1919
 ```
 
-## Bench 闭环（P1）
+## Bench 闭环（P1–P2）
 
 方案文档：[docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 提供压测结果的数据协议、异步流式客户端与结构化落盘：
 
@@ -333,18 +334,33 @@ python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 128 \
 - `tools/benchkit/store.py`：SQLite 索引 `out/bench/runs.sqlite3` + `out/bench/runs/<run_id>/*.json(l)`；
 - `scripts/bench_serving.py`：`--record` 落盘，保留 `--append-log` 写 `experiments/log.md`。
 
+P2 服务端观测面：
+
+- `python/minisgl/metrics/stats.py`：`SchedulerStats` 计数器/快照与 `render_prometheus`；
+- Scheduler 埋点：请求计数、prefill/decode 步耗时与 token 数、KV 页/前缀命中率、`stats_snapshot()`；
+- `ServerArgs`：`zmq_stats_addr`、`--stats-interval`（默认 `0.2s`，`<=0` 关闭）；调度器 PUB 广播，API 进程 `FrontendManager` SUB 订阅；
+- API：`GET /stats`（JSON）、`GET /metrics`（Prometheus 文本），`/v1/chat/completions` 返回真实 usage（流式支持 `stream_options.include_usage`）；
+- `tools/benchkit/sampler.py`：`--sample-interval` 期间定时拉取 `/stats` 与 GPU 资源（pynvml / nvidia-smi 回退），写入 `server_stats.jsonl` 并计算 `peak_memory_gb`。
+
 ```bash
 uv pip install -e ".[dev]" --torch-backend=cu128   # 已包含 aiohttp
 
-# 压测 + 落盘 + 写 log.md 阶段 6
+# 压测 + 采样落盘 + 写 log.md 阶段 6
 python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
     --num-requests 20 --concurrency 20 --input-len 256 --output-len 32 \
-    --slo ttft=500,tpot=50,e2el=3000 --record --append-log --log-stage 6
+    --slo ttft=500,tpot=50,e2el=3000 --record --sample-interval 0.2 \
+    --append-log --log-stage 6
 
-# CPU 单测（假 SSE 服务端）
+# 查看服务端实时观测面
+curl -s http://127.0.0.1:1919/stats
+curl -s http://127.0.0.1:1919/metrics
+
+# CPU 单测（假 SSE 服务端 / 假后端 / 小模型）
 pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
        tests/test_bench_store.py tests/test_bench_client.py \
-       tests/test_bench_serving.py -q
+       tests/test_bench_serving.py tests/test_bench_sampler.py \
+       tests/test_metrics_stats.py tests/test_scheduler_stats.py \
+       tests/test_server_stats.py -q
 ```
 
 ## 采样语义（后续所有阶段复用）
@@ -369,6 +385,7 @@ python/minisgl/          # 自己的引擎实现
   message/               # 进程间消息 dataclass + msgpack 序列化
   tokenizer/             # tokenize / 增量 detokenize worker
   server/                # CLI、进程启动、FastAPI 前端
+  metrics/               # 调度器运行时统计 / Prometheus 导出
   utils/                 # 日志、Tokenizer 加载、ZMQ 封装
   env.py                 # MINISGL_* 环境变量开关
 scripts/
@@ -380,7 +397,7 @@ scripts/
 docs/
   bench-console-plan.zh-CN.md # Bench 闭环与 Web 控制台方案
 tools/
-  benchkit/              # Bench 闭环：schema / client / datasets / aggregate / store
+  benchkit/              # Bench 闭环：schema / client / datasets / aggregate / store / sampler
   reference_hf.py        # 黄金基线：greedy 生成 + logits
   compare.py             # 与基线对比（token 精确 / logits 容差）
   bench.py               # TTFT / ITL / 吞吐 / 峰值显存
@@ -421,6 +438,10 @@ tests/
   test_bench_aggregate.py # Bench 百分位/吞吐/TPOT/goodput（CPU）
   test_bench_store.py    # Bench SQLite + 产物落盘（CPU）
   test_bench_client.py   # Bench 异步流式客户端（CPU 假 SSE 服务）
+  test_bench_sampler.py  # P2 压测采样器与峰值显存（CPU）
+  test_metrics_stats.py  # P2 调度器统计快照 / Prometheus 导出（CPU）
+  test_scheduler_stats.py # P2 Scheduler 埋点 / 前缀命中 / usage 回调（CPU）
+  test_server_stats.py   # P2 /stats /metrics / 流与非流式 usage（CPU）
   fake_openai_server.py  # 测试用假 OpenAI 兼容服务
   test_model_dir.py      # 模型下载目录解析（CPU）
   test_memory.py         # 显存统计绑定设备（CPU）

@@ -82,6 +82,9 @@ class ZmqPullQueue(_ZmqBase[T]):
     def empty(self) -> bool:
         return self.socket.poll(timeout=0) == 0
 
+    def poll(self, timeout_ms: int) -> bool:
+        return self.socket.poll(timeout_ms) > 0
+
 
 class ZmqPubQueue(_ZmqBase[T]):
     def __init__(
@@ -140,6 +143,24 @@ class ZmqAsyncPullQueue(_ZmqBase[T]):
         self.context = ctx or zmq.asyncio.Context()
         self.socket = self.context.socket(zmq.PULL)
         self._bind_or_connect(addr, create)
+        self.decoder = decoder
+
+    async def get(self) -> T:
+        raw = await self.socket.recv()
+        return self.decoder(msgpack.unpackb(raw, raw=False))
+
+
+class ZmqAsyncSubQueue(_ZmqBase[T]):
+    """asyncio 版本的 SUB 端，用于接收调度器广播的 stats 快照。"""
+
+    def __init__(
+        self, addr: str, create: bool, decoder: Callable[[Any], T], *, ctx: Any = None
+    ) -> None:
+        super().__init__()
+        self.context = ctx or zmq.asyncio.Context()
+        self.socket = self.context.socket(zmq.SUB)
+        self._bind_or_connect(addr, create)
+        self.socket.setsockopt_string(zmq.SUBSCRIBE, "")
         self.decoder = decoder
 
     async def get(self) -> T:

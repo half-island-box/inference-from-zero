@@ -20,6 +20,7 @@ def _run_scheduler(args: ServerArgs, ack_queue: mp.Queue) -> None:
 
     from minisgl.llm import LLM
     from minisgl.scheduler.io import SchedulerIO, serve_forever
+    from minisgl.utils import ZmqPubQueue
 
     logger = init_logger(__name__, "scheduler")
     set_log_level("WARNING" if args.silent_output else args.log_level)
@@ -45,14 +46,27 @@ def _run_scheduler(args: ServerArgs, ack_queue: mp.Queue) -> None:
                 args.zmq_detokenizer_addr,
                 create_detokenizer=args.backend_create_detokenizer_link,
             )
+            stats_pub = (
+                ZmqPubQueue(args.zmq_stats_addr, create=True, encoder=lambda x: x)
+                if args.stats_interval > 0
+                else None
+            )
             llm.scheduler.result_sink = io.send_result
+            llm.scheduler.usage_sink = io.record_usage
             ack_queue.put("Scheduler is ready")
             try:
-                serve_forever(llm.scheduler, io)
+                serve_forever(
+                    llm.scheduler,
+                    io,
+                    stats_publisher=stats_pub,
+                    stats_interval_s=args.stats_interval,
+                )
             except KeyboardInterrupt:
                 logger.info("Scheduler exiting")
             finally:
                 io.close()
+                if stats_pub is not None:
+                    stats_pub.stop()
                 if llm.scheduler.is_idle:
                     llm.scheduler.check_integrity()
                 if torch.cuda.is_available() and args.device.startswith("cuda"):

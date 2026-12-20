@@ -15,7 +15,14 @@ def test_defaults_and_addresses_are_unique() -> None:
     assert args.model_source == "modelscope"
     assert args.zmq_backend_addr != args.zmq_detokenizer_addr
     assert args.zmq_backend_addr != args.zmq_frontend_addr
+    assert args.zmq_stats_addr not in (
+        args.zmq_backend_addr,
+        args.zmq_detokenizer_addr,
+        args.zmq_frontend_addr,
+    )
     assert args.zmq_backend_addr.startswith("ipc:///tmp/minisgl_0")
+    assert args.zmq_stats_addr.startswith("ipc:///tmp/minisgl_5")
+    assert args.stats_interval == 0.2
     # 默认共享 tokenizer：frontend 与 scheduler 都写 detokenizer 地址
     assert args.share_tokenizer
     assert args.zmq_tokenizer_addr == args.zmq_detokenizer_addr
@@ -31,6 +38,11 @@ def test_separate_tokenizers_change_ownership() -> None:
     assert not args.tokenizer_create_addr
     assert args.frontend_create_tokenizer_link
     assert args.backend_create_detokenizer_link
+
+
+def test_stats_interval_flag() -> None:
+    args, _ = parse_args(["--model", "m", "--stats-interval", "0"])
+    assert args.stats_interval == 0.0
 
 
 def test_dtype_mapping() -> None:

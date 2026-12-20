@@ -29,6 +29,7 @@ if __package__ in (None, ""):
 from tools.benchkit import aggregate
 from tools.benchkit.datasets import build_chat_payload
 from tools.benchkit.datasets import make_prompt as make_prompt
+from tools.benchkit.sampler import StatsSampler, peak_memory_gb
 from tools.benchkit.schema import (
     MetricSummary,
     RunMeta,
@@ -64,6 +65,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--device", default="cuda", help="仅用于实验日志环境信息")
     parser.add_argument("--slo", default=None, help="goodput SLO，如 ttft=500,tpot=50,e2el=3000")
     parser.add_argument("--record", action="store_true", help="把结果落盘到 out/bench")
+    parser.add_argument(
+        "--sample-interval",
+        type=float,
+        default=0.2,
+        help="压测期间 /stats 与 GPU 资源采样间隔（秒），<=0 关闭采样",
+    )
     parser.add_argument("--bench-dir", type=Path, default=Path("out/bench"))
     parser.add_argument("--run-label", default="serving")
     parser.add_argument("--tag", action="append", default=[], help="给 run 打 tag，可重复")
@@ -181,7 +188,13 @@ def format_entry(
     return "\n".join(lines)
 
 
-def _record_run(args: argparse.Namespace, summary: MetricSummary, records, slo) -> str:
+def _record_run(
+    args: argparse.Namespace,
+    summary: MetricSummary,
+    records,
+    slo,
+    server_stats: list[dict[str, Any]] | None = None,
+) -> str:
     created = utc_now()
     commit = git_commit()
     run_id = make_run_id(
@@ -214,8 +227,15 @@ def _record_run(args: argparse.Namespace, summary: MetricSummary, records, slo) 
         "ignore_eos": True,
         "device": args.device,
         "slo_ms": slo,
+        "sample_interval_s": args.sample_interval,
     }
-    record = RunRecord(meta=meta, config=config, summary=summary, requests=list(records))
+    record = RunRecord(
+        meta=meta,
+        config=config,
+        summary=summary,
+        requests=list(records),
+        server_stats=list(server_stats or []),
+    )
     artifact_dir = RunStore(args.bench_dir).save(record)
     print(f"recorded run {run_id} -> {artifact_dir}")
     return run_id
@@ -229,8 +249,20 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("--warmup must be >= 0")
 
     slo = aggregate.parse_slo(args.slo) if args.slo else None
-    output = _run_records(args)
+    sampler = None
+    if args.record and args.sample_interval > 0:
+        sampler = StatsSampler(args.base_url, interval_s=args.sample_interval)
+        sampler.start()
+    server_stats: list[dict[str, Any]] = []
+    try:
+        output = _run_records(args)
+    finally:
+        if sampler is not None:
+            server_stats = sampler.stop()
     summary = aggregate.summarize(output.requests, output.wall_time_s, slo_ms=slo)
+    peak_mem = peak_memory_gb(server_stats)
+    if peak_mem is not None:
+        summary.peak_memory_gb = peak_mem
     first_error = next((r.error for r in output.requests if not r.ok), None)
 
     print(
@@ -244,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
 
     run_id = None
     if args.record:
-        run_id = _record_run(args, summary, output.requests, slo)
+        run_id = _record_run(args, summary, output.requests, slo, server_stats=server_stats)
     if args.append_log:
         entry = format_entry(
             args, summary, output.wall_time_s, first_error=first_error, run_id=run_id

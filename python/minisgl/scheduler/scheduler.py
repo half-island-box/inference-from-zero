@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from typing import Any
 
 import torch
 
@@ -22,6 +23,7 @@ from minisgl.message import (
     ExitMsg,
     UserMsg,
 )
+from minisgl.metrics import SchedulerStats
 
 from .batch import prepare_batch
 from .cache import CacheManager
@@ -44,6 +46,7 @@ class Scheduler:
         record_prefill_logits: bool = False,
         sched_policy: str = "prefill_first",
         result_sink: Callable[[list[tuple[int, int, bool, bool]]], None] | None = None,
+        usage_sink: Callable[[int, int, int], None] | None = None,
         retain_states: bool = True,
     ) -> None:
         if sched_policy not in SCHED_POLICIES:
@@ -56,7 +59,10 @@ class Scheduler:
         self.last_phase: str | None = None
         # 服务化模式：每个 token 通过回调送给 detokenizer；离线模式保留全部状态
         self.result_sink = result_sink
+        self.usage_sink = usage_sink
         self.retain_states = retain_states
+        self.cache_type = cache_type
+        self.stats = SchedulerStats()
 
         self.table_manager = TableManager(engine.max_running_req, engine.page_table)
         self.cache_manager = CacheManager(
@@ -69,6 +75,7 @@ class Scheduler:
             decode_manager=self.decode_manager,
             max_seq_len=engine.max_seq_len,
             max_extend_tokens=max_extend_tokens,
+            stats=self.stats,
         )
         self.token_pool = self.table_manager.token_pool
 
@@ -105,6 +112,7 @@ class Scheduler:
         params = sampling_params or SamplingParams()
         self.states[uid] = RequestState(uid=uid, input_ids=ids.tolist(), sampling_params=params)
         self.prefill_manager.add_req(uid, ids, params)
+        self.stats.record_request_added()
         return uid
 
     def abort_request(self, uid: int) -> bool:
@@ -120,6 +128,7 @@ class Scheduler:
         state.stop_reason = "aborted"
         state.finished = True
         state.finished_time = time.perf_counter()
+        self.stats.record_request_aborted()
         if not self.retain_states:
             # pending / running 请求不会经过 _process_output，需要在这里清理
             self.states.pop(uid, None)
@@ -184,6 +193,7 @@ class Scheduler:
         return decode_batch or self.prefill_manager.schedule_next_batch()
 
     def step(self) -> bool:
+        step_start = time.perf_counter()
         batch = self._schedule_batch()
         if batch is None:
             if ENV.CHECK_INTEGRITY and self.is_idle:
@@ -193,6 +203,7 @@ class Scheduler:
         self.last_phase = batch.phase
         # 写回位置在 forward 前确定：采样出的 token 供下一次 decode 读取
         write_positions = [req.device_len for req in batch.reqs]
+        step_tokens = sum(req.extend_len for req in batch.reqs) if batch.is_prefill else batch.size
         self.cache_manager.allocate_paged(batch.reqs)
         prepare_batch(batch, self.engine.page_table, self.token_pool)
         self.engine.attn_backend.prepare_metadata(batch)
@@ -209,6 +220,12 @@ class Scheduler:
                 if state is None or state.finished:
                     continue
                 self.decode_manager.add_req(req)
+        self.stats.record_step(
+            phase=batch.phase,
+            batch_size=batch.size,
+            num_tokens=step_tokens,
+            elapsed_ms=(time.perf_counter() - step_start) * 1e3,
+        )
         return True
 
     def run_until_complete(self) -> None:
@@ -246,6 +263,7 @@ class Scheduler:
                 self.states[req.uid].prefill_logits = logits[index]
 
         replies: list[tuple[int, int, bool, bool]] = []
+        finished_usages: list[tuple[int, int, int]] = []
         for index, req in enumerate(batch.reqs):
             if isinstance(req, ChunkedReq):
                 # 中间 chunk 不采样、不产出 token，也不推进请求状态
@@ -280,6 +298,8 @@ class Scheduler:
                     self.token_pool[req.table_idx, write_positions[index]] = token
                     req.append_host(torch.tensor([token], dtype=torch.long))
             replies.append((req.uid, token, finished, skip_token))
+            if finished:
+                finished_usages.append((req.uid, len(state.input_ids), len(state.output_ids)))
             if finished and not self.retain_states:
                 # 服务化模式不再需要请求状态，避免长期运行后字典无限增长
                 self.states.pop(req.uid, None)
@@ -294,6 +314,9 @@ class Scheduler:
                     continue
                 self.cache_manager.cache_req(req, finished=False)
 
+        if self.usage_sink is not None:
+            for uid, prompt_tokens, completion_tokens in finished_usages:
+                self.usage_sink(uid, prompt_tokens, completion_tokens)
         if replies and self.result_sink is not None:
             self.result_sink(replies)
 
@@ -301,6 +324,7 @@ class Scheduler:
         state.stop_reason = reason
         state.finished = True
         state.finished_time = now
+        self.stats.record_request_finished()
         self.decode_manager.remove_req(req)
         self._free_req(req)
 
@@ -310,3 +334,38 @@ class Scheduler:
 
     def check_integrity(self) -> None:
         self.cache_manager.check_integrity()
+
+    def stats_snapshot(self) -> dict[str, Any]:
+        manager = self.cache_manager
+        size_info = manager.prefix_cache.size_info
+        total_pages = manager.num_pages
+        free_pages = len(manager.free_slots)
+        page_size = manager.page_size
+        mem_allocated: int | None = None
+        mem_reserved: int | None = None
+        device = self.engine.device
+        if device.type == "cuda":
+            try:
+                mem_allocated = int(torch.cuda.memory_allocated(device))
+                mem_reserved = int(torch.cuda.memory_reserved(device))
+            except Exception:
+                mem_allocated = mem_reserved = None
+        return self.stats.snapshot(
+            num_running_reqs=len(self.decode_manager.running_reqs),
+            num_waiting_reqs=len(self.prefill_manager.pending_list),
+            kv_total_pages=total_pages,
+            kv_free_pages=free_pages,
+            kv_cache_pages=size_info.total_size // page_size,
+            kv_evictable_pages=size_info.evictable_size // page_size,
+            kv_protected_pages=size_info.protected_size // page_size,
+            gpu_memory_allocated_bytes=mem_allocated,
+            gpu_memory_reserved_bytes=mem_reserved,
+            extra={
+                "num_pages": self.engine.num_pages,
+                "page_size": page_size,
+                "max_running_req": self.engine.max_running_req,
+                "max_seq_len": self.engine.max_seq_len,
+                "cache_type": self.cache_type,
+                "sched_policy": self.sched_policy,
+            },
+        )

@@ -16,7 +16,7 @@ from typing import Any, Literal
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from minisgl.core import SamplingParams
@@ -29,7 +29,8 @@ from minisgl.message import (
     TokenizeMsg,
     UserReply,
 )
-from minisgl.utils import ZmqAsyncPullQueue, ZmqAsyncPushQueue, init_logger
+from minisgl.metrics import render_prometheus
+from minisgl.utils import ZmqAsyncPullQueue, ZmqAsyncPushQueue, ZmqAsyncSubQueue, init_logger
 
 from .args import ServerArgs
 
@@ -61,6 +62,10 @@ class Message(BaseModel):
     content: str
 
 
+class StreamOptions(BaseModel):
+    include_usage: bool = False
+
+
 class OpenAICompletionRequest(BaseModel):
     model: str = ""
     prompt: str | None = None
@@ -73,6 +78,7 @@ class OpenAICompletionRequest(BaseModel):
     n: int = 1
     stream: bool = False
     ignore_eos: bool = False
+    stream_options: StreamOptions | None = None
 
 
 class ModelCard(BaseModel):
@@ -98,6 +104,9 @@ class FrontendManager:
     ack_map: dict[int, list[UserReply]] = field(default_factory=dict)
     event_map: dict[int, asyncio.Event] = field(default_factory=dict)
     listener: asyncio.Task | None = None
+    stats_queue: ZmqAsyncSubQueue[Any] | None = None
+    stats_listener: asyncio.Task | None = None
+    latest_stats: dict[str, Any] | None = None
     closed: bool = False
 
     async def start(self) -> None:
@@ -111,6 +120,23 @@ class FrontendManager:
             encoder=BaseTokenizerMsg.encoder,
         )
         self.listener = asyncio.create_task(self._listen())
+        if self.config.stats_interval > 0:
+            self.stats_queue = ZmqAsyncSubQueue(
+                self.config.zmq_stats_addr, create=False, decoder=lambda data: data
+            )
+            self.stats_listener = asyncio.create_task(self._listen_stats())
+
+    def update_stats(self, snapshot: dict[str, Any]) -> None:
+        data = dict(snapshot)
+        data.setdefault("available", True)
+        self.latest_stats = data
+
+    async def _listen_stats(self) -> None:
+        assert self.stats_queue is not None
+        while True:
+            stats = await self.stats_queue.get()
+            if isinstance(stats, dict):
+                self.update_stats(stats)
 
     async def _listen(self) -> None:
         assert self.recv_tokenizer is not None
@@ -200,9 +226,16 @@ class FrontendManager:
                 break
         yield b"data: [DONE]\n\n"
 
-    async def stream_chat_completions(self, uid: int) -> AsyncIterator[bytes]:
+    async def stream_chat_completions(
+        self, uid: int, *, include_usage: bool = False
+    ) -> AsyncIterator[bytes]:
         first_chunk = True
+        prompt_tokens = completion_tokens = 0
         async for ack in self.wait_for_ack(uid):
+            if ack.prompt_tokens:
+                prompt_tokens = ack.prompt_tokens
+            if ack.completion_tokens:
+                completion_tokens = ack.completion_tokens
             delta: dict[str, str] = {}
             if first_chunk:
                 delta["role"] = "assistant"
@@ -226,6 +259,15 @@ class FrontendManager:
             "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
         }
         yield f"data: {json.dumps(end_chunk, ensure_ascii=False)}\n\n".encode()
+        if include_usage:
+            usage_chunk = {
+                "id": f"chatcmpl-{uid}",
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "choices": [],
+                "usage": _usage_dict(prompt_tokens, completion_tokens),
+            }
+            yield f"data: {json.dumps(usage_chunk, ensure_ascii=False)}\n\n".encode()
         yield b"data: [DONE]\n\n"
 
     def _exit_count(self) -> int:
@@ -244,10 +286,15 @@ class FrontendManager:
         if self.listener is not None:
             self.listener.cancel()
             await asyncio.gather(self.listener, return_exceptions=True)
+        if self.stats_listener is not None:
+            self.stats_listener.cancel()
+            await asyncio.gather(self.stats_listener, return_exceptions=True)
         if self.recv_tokenizer is not None:
             self.recv_tokenizer.stop()
         if self.send_tokenizer is not None:
             self.send_tokenizer.stop()
+        if self.stats_queue is not None:
+            self.stats_queue.stop()
 
 
 @asynccontextmanager
@@ -261,6 +308,14 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="inference-from-zero", version="0.1.0", lifespan=lifespan)
+
+
+def _usage_dict(prompt_tokens: int, completion_tokens: int) -> dict[str, int]:
+    return {
+        "prompt_tokens": int(prompt_tokens),
+        "completion_tokens": int(completion_tokens),
+        "total_tokens": int(prompt_tokens) + int(completion_tokens),
+    }
 
 
 def _sampling_params(
@@ -278,6 +333,23 @@ def _sampling_params(
 @app.get("/v1")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/stats")
+async def scheduler_stats() -> dict[str, Any]:
+    state = get_global_state()
+    if state.latest_stats is None:
+        return {"available": False}
+    return state.latest_stats
+
+
+@app.get("/metrics")
+async def prometheus_metrics() -> Response:
+    state = get_global_state()
+    return Response(
+        content=render_prometheus(state.latest_stats),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 @app.post("/generate")
@@ -321,15 +393,23 @@ async def chat_completions(req: OpenAICompletionRequest, request: Request) -> ob
     )
 
     if req.stream:
+        include_usage = bool(req.stream_options and req.stream_options.include_usage)
         return StreamingResponse(
-            state.stream_with_cancellation(state.stream_chat_completions(uid), request, uid),
+            state.stream_with_cancellation(
+                state.stream_chat_completions(uid, include_usage=include_usage), request, uid
+            ),
             media_type="text/event-stream",
         )
 
     content = ""
     finish_reason = "stop"
+    prompt_tokens = completion_tokens = 0
     async for ack in state.wait_for_ack(uid):
         content += ack.incremental_output
+        if ack.prompt_tokens:
+            prompt_tokens = ack.prompt_tokens
+        if ack.completion_tokens:
+            completion_tokens = ack.completion_tokens
         if ack.finished:
             finish_reason = "stop"
             break
@@ -345,7 +425,7 @@ async def chat_completions(req: OpenAICompletionRequest, request: Request) -> ob
                 "finish_reason": finish_reason,
             }
         ],
-        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        "usage": _usage_dict(prompt_tokens, completion_tokens),
     }
 
 

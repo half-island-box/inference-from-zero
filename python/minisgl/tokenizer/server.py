@@ -80,7 +80,13 @@ def tokenize_worker(
             if detokenize_msgs:
                 texts = detokenize_manager.detokenize(detokenize_msgs)
                 replies: list[BaseFrontendMsg] = [
-                    UserReply(uid=msg.uid, incremental_output=text, finished=msg.finished)
+                    UserReply(
+                        uid=msg.uid,
+                        incremental_output=text,
+                        finished=msg.finished,
+                        prompt_tokens=msg.prompt_tokens,
+                        completion_tokens=msg.completion_tokens,
+                    )
                     for msg, text in zip(detokenize_msgs, texts, strict=True)
                 ]
                 _send_maybe_batch(send_frontend, replies, BatchFrontendMsg)

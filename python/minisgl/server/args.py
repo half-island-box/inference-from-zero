@@ -37,6 +37,7 @@ class ServerArgs:
     silent_output: bool = False
     log_level: str = "INFO"
     startup_timeout: float = 600.0
+    stats_interval: float = 0.2
 
     _unique_suffix: str = field(default_factory=_pid_suffix)
 
@@ -57,6 +58,10 @@ class ServerArgs:
     @property
     def zmq_frontend_addr(self) -> str:
         return f"{_ZMQ_PREFIX}_3{self._unique_suffix}"
+
+    @property
+    def zmq_stats_addr(self) -> str:
+        return f"{_ZMQ_PREFIX}_5{self._unique_suffix}"
 
     @property
     def zmq_tokenizer_addr(self) -> str:
@@ -129,6 +134,12 @@ def parse_args(argv: list[str] | None = None, run_shell: bool = False) -> tuple[
     parser.add_argument("--silent-output", action="store_true")
     parser.add_argument("--log-level", default="INFO")
     parser.add_argument("--startup-timeout", type=float, default=600.0)
+    parser.add_argument(
+        "--stats-interval",
+        type=float,
+        default=0.2,
+        help="调度器 stats 广播间隔（秒），<=0 关闭 /stats 与 /metrics",
+    )
     parser.add_argument("--shell", action="store_true", help="启动交互式 shell 而不是 HTTP 服务")
     parsed = parser.parse_args(argv)
 
@@ -151,5 +162,6 @@ def parse_args(argv: list[str] | None = None, run_shell: bool = False) -> tuple[
         silent_output=parsed.silent_output,
         log_level=parsed.log_level,
         startup_timeout=parsed.startup_timeout,
+        stats_interval=parsed.stats_interval,
     )
     return args, run_shell or parsed.shell

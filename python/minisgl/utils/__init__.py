@@ -6,6 +6,7 @@ from .logger import init_logger, set_log_level
 from .mp import (
     ZmqAsyncPullQueue,
     ZmqAsyncPushQueue,
+    ZmqAsyncSubQueue,
     ZmqPubQueue,
     ZmqPullQueue,
     ZmqPushQueue,
@@ -15,6 +16,7 @@ from .mp import (
 __all__ = [
     "ZmqAsyncPullQueue",
     "ZmqAsyncPushQueue",
+    "ZmqAsyncSubQueue",
     "ZmqPubQueue",
     "ZmqPullQueue",
     "ZmqPushQueue",

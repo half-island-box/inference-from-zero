@@ -59,10 +59,12 @@ Bench 配置(profile)
 
 ```text
 python/minisgl/
-  metrics/
-    stats.py                 # 引擎侧轻量计数器/快照
-  scheduler/loop.py          # 埋点：每步更新 stats（开关控制，关闭时零开销）
-  server/api_server.py       # GET /stats（JSON）、GET /metrics（Prometheus 文本）
+  metrics/stats.py           # [P2] 调度器计数器 / 快照 / Prometheus 导出
+  scheduler/scheduler.py     # [P2] 埋点、stats_snapshot、usage_sink
+  scheduler/prefill.py       # [P2] 前缀命中统计
+  scheduler/io.py            # [P2] stats 广播、usage 随 DetokenizeMsg 下发
+  server/api_server.py       # [P2] GET /stats、/metrics、真实 usage
+  server/args.py             # [P2] zmq_stats_addr、--stats-interval
 
 tools/benchkit/              # 压测与闭环（纯 CPU 可测；避免与已有 tools/bench.py 重名）
   schema.py                  # [P1] RunRecord / RequestRecord / MetricSummary（带 schema_version）
@@ -70,7 +72,7 @@ tools/benchkit/              # 压测与闭环（纯 CPU 可测；避免与已�
   datasets.py                # [P1] 合成 prompt / 请求体；后续扩展 random / shared-prefix / JSONL
   aggregate.py               # [P1] 百分位、吞吐、TPOT、goodput；P3 补 steady-state
   store.py                   # [P1] SQLite(runs.sqlite3) + artifacts 目录
-  server_ctl.py              # [P2/P3] 启停 minisgl 子进程、健康检查、抓取 /stats
+  server_ctl.py              # [P3] 启停 minisgl 子进程、健康检查
   sampler.py                 # [P2] 定时采样 /stats + GPU 资源
   runner.py                  # [P3] 统一入口 python -m tools.benchkit.runner
   compare.py                 # [P3] 基线对比、回归判定、退出码
@@ -316,10 +318,153 @@ SQLite `out/bench/runs.sqlite3` 表 `runs`：
 - `store.py` 封装了所有 SQLite 访问，P4 控制台直接复用 `RunStore.list_runs/get`，不感知文件布局；
 - 若未来出现不兼容字段变更，提升 `SCHEMA_VERSION` 并在 `RunRecord.from_dict` 中做迁移/拒绝。
 
-## 7. 关键设计与易错点
+## 7. P2 已实现架构（服务端观测面）
+
+P2 补齐「服务端可控指标 + 真实 usage + 压测期间采样」，与 P1 的 RunRecord/Store 无缝衔接。
+
+### 7.1 进程与数据流
+
+```mermaid
+flowchart LR
+    subgraph Sched["调度器进程"]
+        SCH["Scheduler<br/>add_request / abort / step / _finish"]
+        PRE["PrefillAdder<br/>前缀命中的 cached_len"]
+        ST["SchedulerStats<br/>计数器 + 最近步指标"]
+        SNAP["Scheduler.stats_snapshot()"]
+        PUB["ZmqPubQueue(PUB)<br/>zmq_stats_addr"]
+        IO["SchedulerIO<br/>usage map + send_result"]
+        SCH --> ST
+        PRE --> ST
+        SCH --> SNAP
+        ST --> SNAP
+        SNAP --> PUB
+        SCH -->|usage_sink| IO
+    end
+
+    subgraph TOK["Tokenizer/Detokenizer 进程"]
+        TMSG["DetokenizeMsg<br/>+ prompt/completion_tokens"]
+        TW["tokenize_worker"]
+        RPLY["UserReply<br/>+ prompt/completion_tokens"]
+        TMSG --> TW --> RPLY
+    end
+
+    subgraph API["API 进程"]
+        SUB["FrontendManager<br/>ZmqAsyncSubQueue"]
+        LATEST["latest_stats"]
+        R1["GET /stats (JSON)"]
+        R2["GET /metrics (Prometheus)"]
+        CHAT["chat_completions<br/>流式 include_usage / 非流式 usage"]
+        SUB --> LATEST --> R1
+        LATEST --> R2
+        RPLY --> CHAT
+    end
+
+    subgraph BENCH["压测进程 (bench_serving.py)"]
+        CLI["bench client"]
+        SMP["StatsSampler 线程"]
+        REC["RunRecord.server_stats<br/>summary.peak_memory_gb"]
+        CLI --> REC
+        SMP --> REC
+    end
+
+    PUB -->|"PUB/SUB 定时广播"| SUB
+    IO -->|"DetokenizeMsg"| TMSG
+    CLI -->|"POST /v1/chat/completions"| CHAT
+    SMP -->|"GET /stats + GPU 采样"| R1
+```
+
+### 7.2 调度器埋点（`SchedulerStats`）
+
+`python/minisgl/metrics/stats.py` 定义低开销计数器与快照构造，`Scheduler` 在关键路径更新：
+
+| 埋点位置 | 更新内容 |
+| --- | --- |
+| `Scheduler.add_request` | `requests_added` |
+| `Scheduler._finish` / `abort_request` | `requests_finished` / `requests_aborted` |
+| `PrefillAdder._try_allocate_one` 成功时 | `prompt_tokens_total`、`cache_hit_tokens_total`（前缀匹配长度，只统计首次准入） |
+| `Scheduler.step` | 每步耗时、phase、batch_size、prefill/decode token 数、累计步数 |
+
+`Scheduler.stats_snapshot()` 实时读取队列与 KV 状态，生成扁平 JSON 快照：
+
+- 队列：`num_running_reqs`（decode 集合大小）、`num_waiting_reqs`（pending 列表大小）；
+- 请求：`requests_added_total` / `requests_finished_total` / `requests_aborted_total`；
+- 步级：`steps_total`、`prefill_steps_total`、`decode_steps_total`、`prefill_tokens_total`、`decode_tokens_total`、`last_step_ms`、`avg_step_ms`、`max_step_ms`、`last_phase`、`last_batch_size`；
+- KV：`kv_total_pages`、`kv_free_pages`、`kv_used_pages = total - free`、`kv_cache_pages`、`kv_evictable_pages`、`kv_protected_pages`、`kv_token_usage = used / total`；
+- 前缀缓存：`prompt_tokens_total`、`cache_hit_tokens_total`、`prefix_cache_hit_rate = hit / prompt`；
+- 显存：`gpu_memory_allocated_bytes` / `gpu_memory_reserved_bytes`（CUDA 下调用 `torch.cuda.memory_*`，CPU 为 `None`）；
+- 配置：`num_pages`、`page_size`、`max_running_req`、`max_seq_len`、`cache_type`、`sched_policy`；
+- 元信息：`available: true`、`timestamp`、`uptime_s`。
+
+### 7.3 进程间广播与 HTTP 观测面
+
+- `ServerArgs` 新增 `zmq_stats_addr = ipc:///tmp/minisgl_5.pid=<pid>` 与 `--stats-interval`（默认 `0.2s`，`<= 0` 关闭广播与端点数据源）；
+- 调度器进程创建 `ZmqPubQueue(create=True)`，`serve_forever` 在每步结束、消息处理、空闲超时（`ZmqPullQueue.poll(timeout_ms)`，不增加请求唤醒延迟）时按间隔发布快照；
+- API 进程 `FrontendManager.start()` 创建 `ZmqAsyncSubQueue` 后台任务 `_listen_stats`，收到快照后写入 `latest_stats`；
+- 路由：
+  - `GET /stats`：返回最新 JSON 快照；尚未收到时返回 `{"available": false}`；
+  - `GET /metrics`：`render_prometheus(latest_stats)` 输出 `text/plain; version=0.0.4`，指标名统一 `minisgl_*`（如 `minisgl_num_running_reqs`、`minisgl_kv_used_pages`、`minisgl_prefix_cache_hit_rate`、`minisgl_last_step_ms`、显存字节等），`None` 字段跳过；无快照时输出注释 `# no scheduler stats available`。
+
+### 7.4 真实 usage 透传
+
+```text
+Scheduler._process_output（请求结束）
+  → usage_sink(uid, prompt_tokens=len(state.input_ids), completion_tokens=len(state.output_ids))
+  → SchedulerIO._usage[uid] = (prompt, completion)
+  → send_result() 构造最后一个 DetokenizeMsg 时带上 prompt_tokens/completion_tokens（并 pop）
+  → tokenize_worker 透传到 UserReply
+  → API 进程：
+       - 非流式：response.usage = {prompt_tokens, completion_tokens, total_tokens}
+       - 流式：请求 body 支持 stream_options.include_usage=true，
+         在 finish_reason 帧后发送 choices=[] 的 usage 帧
+```
+
+- `DetokenizeMsg` / `UserReply` 新增字段默认值为 0，保持旧消息兼容；
+- 压测客户端 `build_chat_payload` 在 `stream=true` 时自动附带 `stream_options.include_usage=true`，P1 已支持解析任意帧 usage，因此无需改动汇总逻辑；
+- abort / 超长丢弃请求没有完整输出，usage 为 0 或缺失。
+
+### 7.5 压测期间采样（`tools/benchkit/sampler.py`）
+
+- `bench_serving.py` 新增 `--sample-interval`（默认 `0.2s`）；`--record` 时启动后台 `StatsSampler` 线程，压测结束后停止；
+- 每次采样：
+  - `fetch_server_stats(base_url)`：HTTP GET `/stats`，不可用/非 200/`available=false` 返回 `None`；
+  - `sample_gpu_resources()`：优先 `pynvml`，失败回退 `nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,power.draw --format=csv,noheader,nounits`，再失败/无 GPU 返回空；
+  - 合并为一条样本，至少包含来源之一：`t_s`（相对采样起点秒）、`sampled_at`（Unix 时间）、服务端快照字段、`gpu_util_percent` / `gpu_mem_used_mb` / `gpu_mem_total_mb` / `gpu_power_w`；
+- 样本列表写入 `RunRecord.server_stats` → `server_stats.jsonl`；
+- `peak_memory_gb(samples)` 计算峰值显存（优先服务端 `gpu_memory_reserved_bytes`，回退 allocated / 外部 `gpu_mem_used_mb`），写入 `MetricSummary.peak_memory_gb` 与 SQLite `runs.peak_memory_gb`。
+
+### 7.6 P2 测试
+
+| 测试文件 | 覆盖范围 |
+| --- | --- |
+| `tests/test_metrics_stats.py` | 计数器、快照字段与零值保护、Prometheus HELP/TYPE/数值/跳过 None |
+| `tests/test_scheduler_stats.py` | Scheduler 全生命周期埋点、abort、usage_sink、前缀命中（radix）、空闲 KV 完整性 |
+| `tests/test_server_stats.py` | `/stats` `/metrics` 路由、ZMQ PUB/SUB 订阅、流式 usage 帧、非流式 usage、SchedulerIO usage 映射、serve_forever 发布与退出 |
+| `tests/test_bench_sampler.py` | nvidia-smi 解析、峰值显存计算、`/stats` 拉取、采样合并/跳过空样本 |
+| `tests/test_server_args.py` / `test_zmq_ipc.py` / `test_tokenizer_worker.py` | 新地址与参数、poll 语义、usage 字段透传 |
+| `tests/test_bench_serving.py` | `--record` 采集 server_stats 并写入 peak_memory_gb |
+
+```bash
+# CPU：P2 相关单测（假服务端 / 假后端 / 小模型）
+pytest tests/test_metrics_stats.py tests/test_scheduler_stats.py \
+       tests/test_server_stats.py tests/test_bench_sampler.py \
+       tests/test_bench_serving.py tests/test_tokenizer_worker.py \
+       tests/test_server_args.py tests/test_zmq_ipc.py -q
+
+# GPU 主机：启动服务并查看观测面；压测时采样 + 落盘 + 追加 log.md
+python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 16 --cache-type radix --port 1919
+curl -s http://127.0.0.1:1919/stats
+curl -s http://127.0.0.1:1919/metrics
+python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
+    --num-requests 20 --concurrency 20 --input-len 256 --output-len 32 \
+    --record --sample-interval 0.2 --append-log --log-stage 6 \
+    --log-note "P2 server stats"
+```
+
+## 8. 关键设计与易错点
 
 1. **客户端/服务端指标分离**：TTFT/ITL 以客户端流式时间为准（含网络与排队），服务端只提供队列、KV、batch 等内部状态。
-2. **token 计数精确**：当前服务端 `usage` 返回 0，P2 返回真实 usage；P1 优先读 usage，缺失时流式按 content chunk 计数。
+2. **token 计数精确**：P2 起服务端返回真实 `usage`（`prompt_tokens` / `completion_tokens`）；流式需 `stream_options.include_usage=true`，缺失时客户端回退按 content chunk 计数。
 3. **固定输出长度**：默认 `ignore_eos=True`，记录 `finish_reason`，避免提前 EOS 导致不可比。
 4. **输入长度精确化**：P1 沿用近似长度合成 prompt；P3 用 tokenizer 构造精确 token 数并记录服务端实际 `prompt_tokens`。
 5. **预热与重复**：warmup 不计入指标；正式指标建议重复 3 次取中位数并记录方差。
@@ -328,10 +473,10 @@ SQLite `out/bench/runs.sqlite3` 表 `runs`：
 8. **控制台与 GPU 解耦**：控制台、SQLite、客户端测试均可在 mac 运行，不 import torch/CUDA。
 9. **保持旧入口可用**：`bench_serving.py` 等继续支持 `--append-log`，底层复用新 schema/store。
 
-## 8. 实施状态
+## 9. 实施状态
 
 - [x] P1 数据协议 + 落盘（`tools/benchkit/{schema,client,datasets,aggregate,store}.py`，`scripts/bench_serving.py --record`）
-- [ ] P2 服务端观测面
+- [x] P2 服务端观测面（`metrics/stats.py`、Scheduler 埋点与 `stats_snapshot`、`/stats` + `/metrics`、真实 usage、`sampler.py` + `--sample-interval`）
 - [ ] P3 统一 runner + 负载矩阵
 - [ ] P4 Web 控制台 MVP
 - [ ] P5 闭环收尾

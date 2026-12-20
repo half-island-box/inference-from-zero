@@ -21,7 +21,7 @@ def build_chat_payload(
     ignore_eos: bool = True,
     temperature: float = 0.0,
 ) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": output_len,
@@ -29,3 +29,6 @@ def build_chat_payload(
         "temperature": temperature,
         "ignore_eos": ignore_eos,
     }
+    if stream:
+        payload["stream_options"] = {"include_usage": True}
+    return payload

@@ -149,3 +149,59 @@ def test_record_failed_run_exit_code(tmp_path) -> None:  # type: ignore[no-untyp
     runs = RunStore(bench_dir).list_runs()
     assert len(runs) == 1
     assert runs[0]["failed"] == 1
+
+
+def test_record_collects_server_stats_and_peak_memory(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    import pytest
+
+    pytest.importorskip("aiohttp")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from fake_openai_server import fake_openai_server
+
+    from tools.benchkit.store import RunStore
+
+    bench_dir = tmp_path / "bench"
+    stats = {
+        "num_running_reqs": 2,
+        "num_waiting_reqs": 0,
+        "kv_total_pages": 100,
+        "kv_free_pages": 80,
+        "kv_used_pages": 20,
+        "kv_cache_pages": 10,
+        "prefix_cache_hit_rate": 0.25,
+        "gpu_memory_reserved_bytes": 512 * 1024**2,
+    }
+    with fake_openai_server(tokens=("A", "B", "C"), token_delay_s=0.02, stats=stats) as server:
+        rc = bench.main(
+            [
+                "--base-url",
+                server.base_url,
+                "--num-requests",
+                "2",
+                "--concurrency",
+                "2",
+                "--input-len",
+                "20",
+                "--output-len",
+                "3",
+                "--record",
+                "--bench-dir",
+                str(bench_dir),
+                "--sample-interval",
+                "0.02",
+            ]
+        )
+    assert rc == 0
+    store = RunStore(bench_dir)
+    runs = store.list_runs()
+    assert len(runs) == 1
+    assert runs[0]["peak_memory_gb"] == pytest.approx(0.5)
+    record = store.get(runs[0]["run_id"])
+    assert record is not None
+    assert len(record.server_stats) >= 1
+    sample = record.server_stats[0]
+    assert sample["num_running_reqs"] == 2
+    assert sample["kv_free_pages"] == 80
+    assert sample["prefix_cache_hit_rate"] == 0.25
+    assert sample["t_s"] >= 0
+    assert record.summary.peak_memory_gb == pytest.approx(0.5)

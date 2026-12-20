@@ -51,7 +51,9 @@ def test_push_pull_roundtrip() -> None:
     consumer = ZmqPullQueue(addr, create=False, decoder=_decoder)
     try:
         assert consumer.empty()
+        assert consumer.poll(10) is False
         publisher.put({"uid": 1, "text": "你好"})
+        assert consumer.poll(1000) is True
         publisher.put({"uid": 2})
         assert consumer.get() == {"uid": 1, "text": "你好"}
         assert consumer.get() == {"uid": 2}

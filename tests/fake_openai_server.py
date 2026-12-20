@@ -19,12 +19,14 @@ class FakeServerState:
         token_delay_s: float = 0.005,
         status: int = 500,
         usage: dict[str, int] | None = None,
+        stats: dict[str, Any] | None = None,
     ) -> None:
         self.mode = mode
         self.tokens = tokens
         self.token_delay_s = token_delay_s
         self.status = status
         self.usage = usage
+        self.stats = stats
         self.hits = 0
         self.active = 0
         self.max_active = 0
@@ -48,6 +50,21 @@ def _make_handler(state: FakeServerState) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path.split("?")[0] == "/stats" and state.stats is not None:
+                data = dict(state.stats)
+                data.setdefault("available", True)
+                encoded = json.dumps(data).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+                return
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def do_POST(self) -> None:  # noqa: N802
             length = int(self.headers.get("Content-Length", "0"))

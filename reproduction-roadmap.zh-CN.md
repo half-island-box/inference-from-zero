@@ -1928,10 +1928,10 @@ core.py
 
 ---
 
-## 附录 A：Bench 闭环（P1，阶段外扩展）
+## 附录 A：Bench 闭环（P1–P2，阶段外扩展）
 
-方案文档见 [docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 只做数据协议、异步流式客户端、汇总指标与结构化落盘，不依赖 GPU。
-模块职责、压测时序、数据模型与存储 schema 详见方案文档 §6「P1 已实现架构」。
+方案文档见 [docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 做数据协议、异步流式客户端、汇总指标与结构化落盘；P2 做服务端统计埋点、`/stats` + `/metrics`、真实 usage 与压测期间采样。两者均可在 CPU 上测试。
+模块职责、压测时序、数据模型与存储 schema 详见方案文档 §6「P1 已实现架构」，服务端观测面详见 §7「P2 已实现架构」。
 
 ```mermaid
 flowchart LR
@@ -1961,4 +1961,47 @@ python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
     --num-requests 20 --concurrency 20 --input-len 256 --output-len 32 \
     --slo ttft=500,tpot=50,e2el=3000 --record --append-log --log-stage 6 \
     --log-note "P1 bench 落盘"
+```
+
+### P2：服务端观测面
+
+```mermaid
+flowchart LR
+    subgraph S["调度器进程"]
+        SC["Scheduler<br/>add/abort/step/_finish"] --> ST["SchedulerStats"]
+        PRE["PrefillAdder<br/>前缀命中"] --> ST
+        ST --> SN["stats_snapshot()"]
+        SN --> PUB["ZMQ PUB<br/>zmq_stats_addr"]
+        SC -->|usage_sink| IO["SchedulerIO<br/>usage map"]
+    end
+    subgraph A["API 进程"]
+        SUB["ZmqAsyncSubQueue"] --> LS["latest_stats"]
+        LS --> R1["GET /stats"]
+        LS --> R2["GET /metrics"]
+        UP["chat_completions<br/>usage / include_usage"]
+    end
+    subgraph B["压测进程"]
+        SMP["StatsSampler<br/>GET /stats + GPU"] --> REC["RunRecord.server_stats<br/>peak_memory_gb"]
+    end
+    PUB -->|定时广播| SUB
+    IO -->|"DetokenizeMsg + usage"| UP
+    R1 --> SMP
+```
+
+指标口径：运行/排队请求数、KV 页使用与缓存页、前缀缓存命中率、prefill/decode 步数与 token 数、单步耗时（last/avg/max）、请求完成/中止计数、显存 allocated/reserved；`/metrics` 输出 `minisgl_*` Prometheus 文本。真实 usage 经 `Scheduler.usage_sink → SchedulerIO → DetokenizeMsg → UserReply → API` 透传，流式在 `stream_options.include_usage=true` 时发送独立 usage 帧。压测脚本 `--sample-interval` 控制采样间隔，样本写入 `server_stats.jsonl` 并计算 `peak_memory_gb`。
+
+```bash
+# CPU 单测（假服务端 / 假后端 / 小模型）
+pytest tests/test_metrics_stats.py tests/test_scheduler_stats.py \
+       tests/test_server_stats.py tests/test_bench_sampler.py \
+       tests/test_bench_serving.py tests/test_tokenizer_worker.py \
+       tests/test_server_args.py tests/test_zmq_ipc.py -q
+
+# GPU 主机：查看观测面 + 压测采样落盘并追加 log.md
+curl -s http://127.0.0.1:1919/stats
+curl -s http://127.0.0.1:1919/metrics
+python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
+    --num-requests 20 --concurrency 20 --input-len 256 --output-len 32 \
+    --record --sample-interval 0.2 --append-log --log-stage 6 \
+    --log-note "P2 server stats"
 ```

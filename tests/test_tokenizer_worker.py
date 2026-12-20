@@ -96,12 +96,22 @@ def test_tokenizer_worker_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
         assert user_msg.input_ids.tolist() == [1, 2, 3]
         assert user_msg.input_ids.dtype == torch.int32
 
-        to_worker.put(DetokenizeMsg(uid=0, next_token=1, finished=True))
+        to_worker.put(
+            DetokenizeMsg(
+                uid=0,
+                next_token=1,
+                finished=True,
+                prompt_tokens=7,
+                completion_tokens=1,
+            )
+        )
         assert from_frontend.socket.poll(5000), "detokenizer did not reply"
         reply = from_frontend.get()
         assert isinstance(reply, UserReply)
         assert reply.incremental_output == "a"
         assert reply.finished
+        assert reply.prompt_tokens == 7
+        assert reply.completion_tokens == 1
 
         to_worker.put(AbortMsg(uid=0))
         assert from_backend.socket.poll(5000)
