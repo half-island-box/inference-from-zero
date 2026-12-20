@@ -40,6 +40,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--dtype", choices=tuple(_DTYPES), default="bfloat16")
+    parser.add_argument(
+        "--num-pages",
+        type=int,
+        default=None,
+        help="离线 LLM 的 KV 页数；单卡与服务端共存时建议显式设小，避免自动吃满显存",
+    )
     parser.add_argument("--max-tokens", type=int, default=16)
     parser.add_argument("--limit", type=int, default=len(PROMPTS))
     parser.add_argument("--concurrency", type=int, default=4, help="同时在途的服务端请求数")
@@ -133,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
         device=args.device,
         dtype=_torch_dtype(args.dtype),
         model_source=args.model_source,
+        num_pages=args.num_pages,
     )
     params = SamplingParams(max_tokens=args.max_tokens, ignore_eos=True)
     offline = llm.generate(prompts, params)

@@ -113,7 +113,7 @@ def parse_args(argv: list[str] | None = None, run_shell: bool = False) -> tuple[
         dest="attention_backend",
         type=validate_attn_backend,
         default="torch",
-        help="attn backend: torch / fi / auto，或 'prefill,decode' 混合（如 torch,fi）",
+        help="attn backend: torch / fa / fi / auto，或 'prefill,decode' 混合（如 fa,fi）",
     )
     parser.add_argument(
         "--max-extend-length",

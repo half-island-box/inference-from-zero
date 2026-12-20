@@ -17,6 +17,7 @@ from minisgl.attention import (  # noqa: E402
     supported_attention_backends,
     validate_attn_backend,
 )
+from minisgl.attention.fa import _page_table_to_pages  # noqa: E402
 from minisgl.attention.fi import (  # noqa: E402
     SUPPORTED_PAGE_SIZES,
     _cumsum0,
@@ -31,15 +32,17 @@ from minisgl.env import _env_option_bool  # noqa: E402
 
 def test_registry_contents() -> None:
     names = supported_attention_backends()
-    assert "torch" in names and "fi" in names
+    assert "torch" in names and "fi" in names and "fa" in names
 
 
-@pytest.mark.parametrize("value", ["torch", "fi", "auto", "torch,fi", "fi,torch"])
+@pytest.mark.parametrize(
+    "value", ["torch", "fi", "fa", "auto", "torch,fi", "fi,torch", "fa,fi", "fi,fa"]
+)
 def test_validate_accepts(value: str) -> None:
     assert validate_attn_backend(value) == value
 
 
-@pytest.mark.parametrize("value", ["bogus", "auto,fi", "torch,fi,fi", "fa"])
+@pytest.mark.parametrize("value", ["bogus", "auto,fi", "torch,fi,fi", "sgl"])
 def test_validate_rejects(value: str) -> None:
     with pytest.raises(ArgumentTypeError):
         validate_attn_backend(value)
@@ -54,6 +57,11 @@ def test_create_torch_and_collapse() -> None:
 def test_create_fi_requires_config() -> None:
     with pytest.raises(ValueError, match="ModelConfig"):
         create_attention_backend("fi")
+
+
+def test_create_fa_requires_config() -> None:
+    with pytest.raises(ValueError, match="ModelConfig"):
+        create_attention_backend("fa")
 
 
 def test_auto_falls_back_to_torch_without_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -148,6 +156,21 @@ def test_page_indices_convert_slots_to_pages() -> None:
     # page_size=1 时页号就是 token 槽位
     page_table[0, :5] = torch.arange(5)
     assert _page_indices(page_table, [0], [5], 5, page_size=1).tolist() == [0, 1, 2, 3, 4]
+
+
+def test_fa_page_table_to_pages() -> None:
+    page_table = torch.zeros((2, 64), dtype=torch.int32)
+    page_table[0, 0:16] = torch.arange(32, 48)
+    page_table[0, 16:32] = torch.arange(0, 16)
+    page_table[1, 0:16] = torch.arange(48, 64)
+
+    # 与 FlashInfer 的页号换算语义一致；多出的页列置零填充
+    pages = _page_table_to_pages(page_table, [0, 1], max_seqlen_k=32, page_size=16)
+    assert pages.tolist() == [[2, 0], [3, 0]]
+
+    # page_size=1 时页号就是 token 槽位
+    pages = _page_table_to_pages(page_table, [0], max_seqlen_k=3, page_size=1)
+    assert pages.tolist() == [[32, 33, 34]]
 
 
 def test_env_tensor_core_override(monkeypatch: pytest.MonkeyPatch) -> None:

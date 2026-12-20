@@ -1315,7 +1315,7 @@ pgrep -f "minisgl.*Qwen3-0.6B" || echo "no zombies"
 - tensor core 路径与普通路径的数值差异。
 - 后端初始化顺序依赖全局 `Context`；在 `Context` 设置前构造后端会失败。
 
-**阶段架构图（FlashInfer 接入）**
+**阶段架构图（FlashAttention / FlashInfer 接入）**
 
 ```mermaid
 flowchart TB
@@ -1326,7 +1326,7 @@ flowchart TB
 
     subgraph REG["attention/__init__.py · 注册表"]
         AUTO["auto → CUDA + flashinfer + page_size∈{1,16,32,64,128} 时选 fi，否则 torch"]
-        HYB["'prefill,decode' → HybridBackend<br/>按 batch.phase 分派"]
+        HYB["'prefill,decode' → HybridBackend<br/>按 batch.phase 分派（如 fa,fi）"]
         CREATE["create_attention_backend(backend, config)"]
         AUTO --> CREATE
         HYB --> CREATE
@@ -1339,20 +1339,30 @@ flowchart TB
         PM --> INIT --> FWD
     end
 
+    subgraph FA["attention/fa.py · FlashAttentionBackend（sgl_kernel）"]
+        FPM["prepare_metadata<br/>cu_seqlens_q / cu_seqlens_k（token 前缀和，pinned CPU 异步 H2D）<br/>cache_seqlens = device_len<br/>page_table = page_table[..:K:P] / P（页号）<br/>decode → q indptr = 0..bs<br/>无命中 prefill → q indptr = k indptr<br/>extend → 单独的 q indptr"]
+        FFWD["forward<br/>先 store_kv，再 flash_attn_with_kvcache<br/>ver = sm100 ? 4 : 3"]
+        FPM --> FFWD
+    end
+
     subgraph KV["kvcache/mha_pool.py"]
-        POOL["(2, L, num_pages+1, page_size, Hkv, D)<br/>NHD 直接交给 FlashInfer"]
+        POOL["(2, L, num_pages+1, page_size, Hkv, D)<br/>NHD 直接交给 FA / FlashInfer"]
     end
 
     DISPATCH --> CREATE
     CREATE -- "fi" --> FI
+    CREATE -- "fa" --> FA
     CREATE -- "torch" --> REF["TorchAttnBackend<br/>SDPA 参考实现（永久保留）"]
     FI --> POOL
+    FA --> POOL
     REF --> POOL
     SCHED["Scheduler.step()"] --> PM
+    SCHED --> FPM
     SCHED --> FWD
+    SCHED --> FFWD
 ```
 
-> 本次先接入 FlashInfer（`fi`）；FlashAttention（`sgl_kernel.flash_attn`）与 TensorRT-LLM 后端留待后续补齐。FI 支持 `page_size ∈ {1,16,32,64,128}`，其它页大小会显式报错；`auto` 模式在不支持时回退 `torch`。`HybridBackend` 已就绪，补齐 `fa.py` 后可直接使用 `--attn fa,fi`。
+> 本次接入 FlashInfer（`fi`）与 FlashAttention（`fa`，`sgl_kernel.flash_attn`）；TensorRT-LLM 后端留待后续补齐。FI 支持 `page_size ∈ {1,16,32,64,128}`，其它页大小会显式报错；`auto` 模式在不支持时回退 `torch`。FA 按 `page_size` 切页表并除以 `page_size` 得到页号，`--attn fa` 可直接使用；`HybridBackend` 已就绪，可用 `--attn fa,fi` 让 prefill 走 FA、decode 走 FI。
 
 **测试命令**
 
@@ -1360,48 +1370,71 @@ flowchart TB
 # 选卡说明：脚本用 `--device cuda:N` 指定显卡；pytest 用 CUDA_VISIBLE_DEVICES=N
 # 指定物理卡（进程内仍是 cuda:0）。下例统一用 1 号卡，把 1 换成目标卡号即可。
 # tools/compare.py 是 CPU 后处理，bench_serving 是纯 HTTP 客户端，均无需选卡。
+#
+# 显存说明：以下命令都按单张 24G 卡（如 3090）设计，逐条执行；服务端与压测不要
+# 同时常驻。KV 池统一用 --num-pages 固定（而不是默认 0.9 自动吃满显存）：
+#   page_size=128 时 256 页 ≈ 32k tokens ≈ 3.8G；服务端 512 页 ≈ 7.5G；
+#   compare_serving 的离线模型 page_size=1，8192 页 ≈ 0.9G。
 
 # 0. CPU：注册表 / auto 回退 / HybridBackend 分派 / capture buffer / metadata 辅助函数
 pytest tests/test_attention_registry.py -q
 
-# 1. GPU（cuda:1）：FlashInfer 与 torch 参考后端在 prefill / extend / decode、
-#    page_size 1/16/32/64/128 上逐值对比（需要 Linux + NVIDIA GPU，并安装 flashinfer-python）
+# 1. GPU（cuda:1，约 1G）：FlashInfer 与 torch 参考后端在 prefill / extend / decode、
+#    page_size 1/16/32/64/128 上逐值对比
+#    （需要 Linux + NVIDIA GPU，并安装 flashinfer-python；用例只跑小张量，24G 足够）
 uv pip install -e ".[flashinfer]" --torch-backend=cu128
 CUDA_VISIBLE_DEVICES=1 pytest tests/test_flashinfer_backend.py -m gpu -q
 
-# 2. GPU（cuda:1）：生成一致性 —— fi 输出与阶段 0 HF 黄金基线逐 token / logits 对比
+# 1b. GPU（cuda:1，约 1G）：FlashAttention 与 torch 参考后端在 prefill / extend / decode、
+#     page_size 1/4/16/32 上逐值对比（需要 sgl-kernel；缺少 libnuma1 时先 apt 安装）
+uv pip install -e ".[fa]" --torch-backend=cu128
+CUDA_VISIBLE_DEVICES=1 pytest tests/test_flash_attention_backend.py -m gpu -q
+
+# 2. GPU（cuda:1，约 5G）：生成一致性 —— fi 输出与阶段 0 HF 黄金基线逐 token / logits 对比
 python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
-    --page-size 128 --attn fi --output out/stage7_fi/Qwen__Qwen3-0.6B \
+    --page-size 128 --num-pages 256 --attn fi --output out/stage7_fi/Qwen__Qwen3-0.6B \
     --append-log --log-stage 7 --log-note "阶段 7 FlashInfer 生成 page_size=128"
 python tools/compare.py --baseline out/golden/Qwen__Qwen3-0.6B/golden.json \
                         --actual   out/stage7_fi/Qwen__Qwen3-0.6B/golden.json
+# fa 同样跑一遍生成一致性（page_size=16）
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 16 --num-pages 512 --attn fa --output out/stage7_fa/Qwen__Qwen3-0.6B \
+    --append-log --log-stage 7 --log-note "阶段 7 FlashAttention 生成 page_size=16"
+python tools/compare.py --baseline out/golden/Qwen__Qwen3-0.6B/golden.json \
+                        --actual   out/stage7_fa/Qwen__Qwen3-0.6B/golden.json
 
-# 3. GPU（cuda:1）：prefill / decode 吞吐对比（TTFT ≈ prefill，ITL ≈ decode），
+# 3. GPU（cuda:1，约 5G）：prefill / decode 吞吐对比（TTFT ≈ prefill，ITL ≈ decode），
 #    写入 log.md 阶段 7
 python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
-    --page-size 128 --attn torch --bench-num-requests 32 --bench-input-len 512 \
-    --bench-output-len 32 --bench-serial --append-log --log-stage 7 \
-    --log-note "阶段 7 torch 参考基线"
+    --page-size 128 --num-pages 256 --attn torch --bench-num-requests 32 \
+    --bench-input-len 512 --bench-output-len 32 --bench-serial \
+    --append-log --log-stage 7 --log-note "阶段 7 torch 参考基线"
 python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
-    --page-size 128 --attn fi --bench-num-requests 32 --bench-input-len 512 \
-    --bench-output-len 32 --bench-serial --append-log --log-stage 7 \
-    --log-note "阶段 7 FlashInfer"
+    --page-size 128 --num-pages 256 --attn fi --bench-num-requests 32 \
+    --bench-input-len 512 --bench-output-len 32 --bench-serial \
+    --append-log --log-stage 7 --log-note "阶段 7 FlashInfer"
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 128 --num-pages 256 --attn fa --bench-num-requests 32 \
+    --bench-input-len 512 --bench-output-len 32 --bench-serial \
+    --append-log --log-stage 7 --log-note "阶段 7 FlashAttention"
 
-# 4. GPU（服务端 cuda:1）：服务化切换后端不改变输出（--attn auto 应选出 fi）；
-#    compare_serving 的离线对照模型另起一张卡（示例 cuda:2），避免与服务端抢显存
+# 4. GPU（单卡 cuda:1，服务端约 8G + 离线对照约 2G）：服务化切换后端不改变输出
+#    （--attn auto 应选出 fi）。服务端和 compare_serving 都会占卡，先确认 24G 够用；
+#    两边 KV 池都显式限页，避免默认 0.9 把显存吃满。
 python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 128 \
-    --attn auto --cache-type radix --max-running-requests 50 --port 1919
+    --num-pages 512 --attn auto --cache-type radix --max-running-requests 50 --port 1919
 python scripts/bench_serving.py --base-url http://127.0.0.1:1919 \
     --num-requests 20 --concurrency 20 --input-len 256 --output-len 32 \
     --append-log --log-stage 7 --log-note "阶段 7 服务化 FlashInfer"
 python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
-    --offline-model Qwen/Qwen3-0.6B --device cuda:2 --max-tokens 16 \
-    --limit 20 --concurrency 20 --append-log --log-stage 7 \
-    --log-note "阶段 7 服务端一致性"
+    --offline-model Qwen/Qwen3-0.6B --device cuda:1 --num-pages 8192 \
+    --max-tokens 16 --limit 20 --concurrency 20 \
+    --append-log --log-stage 7 --log-note "阶段 7 服务端一致性"
 
-# 5. GPU（cuda:1）：确保不支持的 page_size 给出明确报错（auto 自动回退 torch）
+# 5. GPU（cuda:1，约 1G）：确保不支持的 page_size 给出明确报错（auto 自动回退 torch）；
+#    --num-pages 8 让报错发生在小 KV 池上，避免先分配大显存
 python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 4 \
-    --attn fi --port 1920   # 预期 ValueError: supports page_size=(1, 16, 32, 64, 128)
+    --num-pages 8 --attn fi --port 1920   # 预期 ValueError: supports page_size=(1, 16, 32, 64, 128)
 ```
 
 **阶段结束时的反思**

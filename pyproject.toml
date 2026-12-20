@@ -31,6 +31,8 @@ dev = [
 modelscope = ["modelscope"]
 # 阶段 7：FlashInfer 后端，仅在 Linux + NVIDIA GPU 上可安装
 flashinfer = ["flashinfer-python>=0.5.3"]
+# 阶段 7：FlashAttention 后端（sgl_kernel），仅在 Linux + NVIDIA GPU 上可安装
+fa = ["sgl-kernel>=0.3.17.post1"]
 
 [tool.setuptools]
 package-dir = { "" = "python" }
@@ -65,6 +67,7 @@ module = [
     "huggingface_hub.*",
     "msgpack.*",
     "flashinfer.*",
+    "sgl_kernel.*",
 ]
 ignore_missing_imports = true
 

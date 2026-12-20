@@ -1,8 +1,9 @@
 """attention backend 注册表与构造入口。
 
-支持 ``torch``（参考实现）与 ``fi``（FlashInfer）；``auto`` 在 CUDA + flashinfer
-可用且 ``page_size`` 属于 FlashInfer 支持集合时选择 ``fi``，否则回退到 ``torch``。
-用逗号分隔两个后端时前者用于 prefill、后者用于 decode（``HybridBackend``）。
+支持 ``torch``（参考实现）、``fi``（FlashInfer）与 ``fa``（FlashAttention）；
+``auto`` 在 CUDA + flashinfer 可用且 ``page_size`` 属于 FlashInfer 支持集合时选择
+``fi``，否则回退到 ``torch``。用逗号分隔两个后端时前者用于 prefill、后者用于
+decode（``HybridBackend``）。
 """
 
 from __future__ import annotations
@@ -42,6 +43,18 @@ def _create_fi_backend(config: object | None) -> BaseAttnBackend:
 
     assert isinstance(config, ModelConfig)
     return FlashInferBackend(config)
+
+
+@_register("fa")
+def _create_fa_backend(config: object | None) -> BaseAttnBackend:
+    if config is None:
+        raise ValueError("FlashAttention backend requires a ModelConfig")
+    from minisgl.models import ModelConfig
+
+    from .fa import FlashAttentionBackend
+
+    assert isinstance(config, ModelConfig)
+    return FlashAttentionBackend(config)
 
 
 def supported_attention_backends() -> list[str]:

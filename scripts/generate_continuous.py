@@ -84,7 +84,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         dest="attn",
         type=validate_attn_backend,
         default="torch",
-        help="attention backend: torch / fi / auto，或 'prefill,decode' 混合",
+        help="attention backend: torch / fa / fi / auto，或 'prefill,decode' 混合",
     )
     parser.add_argument("--max-tokens", type=int, default=32)
     parser.add_argument("--ignore-eos", action="store_true")
