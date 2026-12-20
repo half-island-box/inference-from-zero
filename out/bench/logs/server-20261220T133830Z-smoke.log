@@ -1,0 +1,129 @@
+2026-12-20 21:38:52,491 | INFO    | modelscope_hub.download | Downloading 11 files from Qwen/Qwen3-0.6B@master
+Downloading:   0%|          | 0/11 [00:00<?, ?file/s]Downloading:  91%|█████████ | 10/11 [00:00<00:00, 45.38file/s]2026-12-20 21:38:54,157 | INFO    | modelscope_hub.download | Downloading 11 files from Qwen/Qwen3-0.6B@master
+Downloading:   0%|          | 0/11 [00:00<?, ?file/s]Downloading: 100%|██████████| 11/11 [00:08<00:00,  1.37file/s]Downloading: 100%|██████████| 11/11 [00:08<00:00,  1.37file/s]
+Downloading: 100%|██████████| 11/11 [00:09<00:00,  1.13file/s]
+2026-12-20 21:39:02,733 INFO minisgl.tokenizer.server [tokenizer_0]: Tokenizer worker ready (addr=ipc:///tmp/minisgl_1.pid=122635)
+2026-12-20 21:39:02,734 INFO minisgl.server.launch [initializer]: Tokenizer server 0 is ready
+loading configuration file /home/ubuntu/data/models/Qwen--Qwen3-0.6B/snapshots/master/config.json
+Model config Qwen3Config {
+  "architectures": [
+    "Qwen3ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "bos_token_id": 151643,
+  "dtype": "bfloat16",
+  "eos_token_id": 151645,
+  "head_dim": 128,
+  "hidden_act": "silu",
+  "hidden_size": 1024,
+  "initializer_range": 0.02,
+  "intermediate_size": 3072,
+  "layer_types": [
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 40960,
+  "max_window_layers": 28,
+  "model_type": "qwen3",
+  "num_attention_heads": 16,
+  "num_hidden_layers": 28,
+  "num_key_value_heads": 8,
+  "rms_norm_eps": 1e-06,
+  "rope_scaling": null,
+  "rope_theta": 1000000,
+  "sliding_window": null,
+  "tie_word_embeddings": true,
+  "transformers_version": "4.57.3",
+  "use_cache": true,
+  "use_sliding_window": false,
+  "vocab_size": 151936
+}
+
+I1220 21:39:05.125000 122653 .venv/lib/python3.12/site-packages/torch/_inductor/config.py:1114] compile_threads set to 16
+loading file vocab.json
+loading file merges.txt
+loading file tokenizer.json
+loading file added_tokens.json
+loading file special_tokens_map.json
+loading file tokenizer_config.json
+loading file chat_template.jinja
+Special tokens have been added in the vocabulary, make sure the associated word embeddings are fine-tuned or trained.
+2026-12-20 21:39:06,292 INFO minisgl.server.launch [initializer]: Scheduler is ready
+2026-12-20 21:39:06,293 INFO minisgl.server.api_server [frontend]: API server ready on http://127.0.0.1:1919 (ZMQ pid suffix .pid=122635)
+INFO:     Started server process [122635]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:1919 (Press CTRL+C to quit)
+INFO:     127.0.0.1:37958 - "GET /v1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37960 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37962 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37966 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37968 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37970 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37972 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37974 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37976 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37978 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37980 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37982 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37984 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37986 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37988 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37990 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37992 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37994 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37996 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38000 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38002 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38004 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38006 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38008 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38010 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38012 - "GET /stats HTTP/1.1" 200 OK
+2026-12-20 21:39:11,912 INFO minisgl.scheduler.io: Scheduler received exit signal
+2026-12-20 21:39:11,912 INFO minisgl.tokenizer.server [tokenizer_0]: Tokenizer worker interrupted
+2026-12-20 21:39:11,913 INFO minisgl.server.launch [scheduler]: Scheduler exiting
+I1220 21:39:11.994000 122653 .venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:701] TorchDynamo attempted to trace the following frames: [
+I1220 21:39:11.994000 122653 .venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:701] 
+I1220 21:39:11.994000 122653 .venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:701] ]
+INFO:     Shutting down
+I1220 21:39:12.018000 122653 .venv/lib/python3.12/site-packages/torch/_dynamo/utils.py:910] TorchDynamo compilation metrics:
+I1220 21:39:12.018000 122653 .venv/lib/python3.12/site-packages/torch/_dynamo/utils.py:910] Function    Runtimes (s)
+I1220 21:39:12.018000 122653 .venv/lib/python3.12/site-packages/torch/_dynamo/utils.py:910] ----------  --------------
+I1220 21:39:12.038000 122653 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3429] FakeTensor cache stats:
+I1220 21:39:12.038000 122653 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3430]   cache_hits: 0
+I1220 21:39:12.038000 122653 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3431]   cache_misses: 0
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [122635]
+2026-12-20 21:39:20,477 INFO minisgl.server.launch [initializer]: All worker processes stopped
+I1220 21:39:20.495000 122635 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3429] FakeTensor cache stats:
+I1220 21:39:20.497000 122635 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3430]   cache_hits: 0
+I1220 21:39:20.497000 122635 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3431]   cache_misses: 0

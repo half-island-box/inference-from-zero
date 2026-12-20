@@ -1,0 +1,505 @@
+2026-12-20 21:39:27,312 | INFO    | modelscope_hub.download | Downloading 11 files from Qwen/Qwen3-0.6B@master
+Downloading:   0%|          | 0/11 [00:00<?, ?file/s]2026-12-20 21:39:28,464 | INFO    | modelscope_hub.download | Downloading 11 files from Qwen/Qwen3-0.6B@master
+Downloading:   0%|          | 0/11 [00:00<?, ?file/s]Downloading: 100%|██████████| 11/11 [00:04<00:00,  2.41file/s]Downloading: 100%|██████████| 11/11 [00:04<00:00,  2.41file/s]
+loading configuration file /home/ubuntu/data/models/Qwen--Qwen3-0.6B/snapshots/master/config.json
+Model config Qwen3Config {
+  "architectures": [
+    "Qwen3ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "bos_token_id": 151643,
+  "dtype": "bfloat16",
+  "eos_token_id": 151645,
+  "head_dim": 128,
+  "hidden_act": "silu",
+  "hidden_size": 1024,
+  "initializer_range": 0.02,
+  "intermediate_size": 3072,
+  "layer_types": [
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 40960,
+  "max_window_layers": 28,
+  "model_type": "qwen3",
+  "num_attention_heads": 16,
+  "num_hidden_layers": 28,
+  "num_key_value_heads": 8,
+  "rms_norm_eps": 1e-06,
+  "rope_scaling": null,
+  "rope_theta": 1000000,
+  "sliding_window": null,
+  "tie_word_embeddings": true,
+  "transformers_version": "4.57.3",
+  "use_cache": true,
+  "use_sliding_window": false,
+  "vocab_size": 151936
+}
+
+Downloading: 100%|██████████| 11/11 [00:04<00:00,  2.43file/s]Downloading: 100%|██████████| 11/11 [00:04<00:00,  2.43file/s]
+2026-12-20 21:39:33,556 INFO minisgl.tokenizer.server [tokenizer_0]: Tokenizer worker ready (addr=ipc:///tmp/minisgl_1.pid=122763)
+2026-12-20 21:39:33,557 INFO minisgl.server.launch [initializer]: Tokenizer server 0 is ready
+I1220 21:39:34.098000 122780 .venv/lib/python3.12/site-packages/torch/_inductor/config.py:1114] compile_threads set to 16
+loading file vocab.json
+loading file merges.txt
+loading file tokenizer.json
+loading file added_tokens.json
+loading file special_tokens_map.json
+loading file tokenizer_config.json
+loading file chat_template.jinja
+Special tokens have been added in the vocabulary, make sure the associated word embeddings are fine-tuned or trained.
+2026-12-20 21:39:35,221 INFO minisgl.server.launch [initializer]: Scheduler is ready
+2026-12-20 21:39:35,222 INFO minisgl.server.api_server [frontend]: API server ready on http://127.0.0.1:1919 (ZMQ pid suffix .pid=122763)
+INFO:     Started server process [122763]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:1919 (Press CTRL+C to quit)
+INFO:     127.0.0.1:38160 - "GET /v1 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38162 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38164 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38166 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38168 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38170 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38174 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38176 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38178 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38180 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38184 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38186 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38188 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38190 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38192 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38194 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38196 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38198 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38200 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38202 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38204 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38206 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38210 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38212 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38214 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38216 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38218 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38220 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38222 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38224 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38226 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38228 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38230 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38232 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38234 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38236 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38240 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38242 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38244 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38246 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38248 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38252 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38254 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38256 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38258 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38260 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38262 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38264 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38266 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38268 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38270 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38272 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38274 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38276 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38278 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38280 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38282 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38286 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38288 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38290 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38292 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38294 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38296 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38298 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38300 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38302 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38304 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38306 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38308 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38310 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38312 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38314 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38316 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38318 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38322 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38324 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38326 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38328 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38330 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38332 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38334 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38336 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38338 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38340 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38342 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38344 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38346 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38348 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38350 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38352 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38354 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38356 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38358 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38360 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38362 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38364 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38366 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38368 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38370 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38372 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38374 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38376 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38378 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38380 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38382 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38384 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38386 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38388 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38390 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38392 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38394 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38398 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38400 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38402 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38404 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38406 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38408 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38410 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38412 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38414 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38416 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38418 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38420 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38424 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38426 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38428 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38430 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38432 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38434 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38436 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38438 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38440 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38442 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38444 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38446 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38448 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38450 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38452 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38456 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38458 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38460 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38462 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38464 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38466 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38468 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38470 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38472 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38474 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38476 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38478 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38480 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38482 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38484 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38486 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38490 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38492 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38494 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38498 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38500 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38502 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38504 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38506 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38508 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38510 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38512 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38514 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38516 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38518 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38520 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38522 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38524 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38526 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38530 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38532 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38534 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38536 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38538 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38540 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38542 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38544 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38546 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38548 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38550 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38552 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38554 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38556 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38558 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38560 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38562 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38564 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38566 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38568 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38570 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38572 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38574 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38576 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38578 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38580 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38582 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38584 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38586 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38588 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38590 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38592 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38594 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38596 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38598 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38600 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38602 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38604 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38606 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38608 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38610 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38612 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38614 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38616 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38618 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38620 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38622 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38624 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38626 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38628 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38630 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38632 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38634 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38636 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38638 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38640 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38642 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38644 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38646 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38648 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38650 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38652 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38654 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38656 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38658 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38660 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38662 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38664 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38668 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38670 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38674 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38676 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38678 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38680 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38682 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38684 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38686 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38688 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38668 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38670 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38690 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38692 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38696 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38698 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38700 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38702 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38704 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38706 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38708 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38690 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38692 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38710 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38712 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38714 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38716 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38718 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38720 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38722 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38724 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38728 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38730 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38732 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38736 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38738 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38740 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38742 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38744 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38746 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38748 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38750 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38752 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38754 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38756 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38758 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38762 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38764 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38768 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38770 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38772 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38774 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38776 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38778 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38780 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38782 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38784 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38786 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38790 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38792 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38794 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38796 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38798 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38780 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38782 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38800 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38802 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38804 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38806 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38808 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38810 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38812 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38814 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38816 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38800 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38802 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38818 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38820 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38822 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38824 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38826 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38828 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38830 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38832 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38834 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38836 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38840 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38838 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38842 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38844 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38846 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38848 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38850 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38852 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38854 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38856 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38860 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38864 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38866 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38870 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38872 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38874 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38876 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38878 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38882 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38884 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38886 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38888 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38890 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38892 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38896 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38898 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38900 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38904 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38906 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38908 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38910 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38912 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38914 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38916 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38918 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38920 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38922 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38924 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38926 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38928 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38930 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38932 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38934 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38936 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38938 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38940 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38942 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38944 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38946 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38948 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38950 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38952 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38954 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38956 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38958 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38960 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38962 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38964 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38966 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38968 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38970 - "POST /v1/chat/completions HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38972 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38974 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38976 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38978 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38980 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38984 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38986 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38988 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38992 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38994 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38996 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:38998 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39000 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39002 - "GET /stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:39004 - "GET /stats HTTP/1.1" 200 OK
+2026-12-20 21:40:35,710 INFO minisgl.tokenizer.server [tokenizer_0]: Tokenizer worker interrupted
+2026-12-20 21:40:35,710 INFO minisgl.scheduler.io: Scheduler received exit signal
+2026-12-20 21:40:35,710 INFO minisgl.server.launch [scheduler]: Scheduler exiting
+INFO:     Shutting down
+I1220 21:40:35.786000 122780 .venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:701] TorchDynamo attempted to trace the following frames: [
+I1220 21:40:35.786000 122780 .venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:701] 
+I1220 21:40:35.786000 122780 .venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:701] ]
+I1220 21:40:35.801000 122780 .venv/lib/python3.12/site-packages/torch/_dynamo/utils.py:910] TorchDynamo compilation metrics:
+I1220 21:40:35.801000 122780 .venv/lib/python3.12/site-packages/torch/_dynamo/utils.py:910] Function    Runtimes (s)
+I1220 21:40:35.801000 122780 .venv/lib/python3.12/site-packages/torch/_dynamo/utils.py:910] ----------  --------------
+I1220 21:40:35.834000 122780 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3429] FakeTensor cache stats:
+I1220 21:40:35.835000 122780 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3430]   cache_hits: 0
+I1220 21:40:35.835000 122780 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3431]   cache_misses: 0
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [122763]
+2026-12-20 21:40:36,935 INFO minisgl.server.launch [initializer]: All worker processes stopped
+I1220 21:40:36.957000 122763 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3429] FakeTensor cache stats:
+I1220 21:40:36.958000 122763 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3430]   cache_hits: 0
+I1220 21:40:36.958000 122763 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3431]   cache_misses: 0

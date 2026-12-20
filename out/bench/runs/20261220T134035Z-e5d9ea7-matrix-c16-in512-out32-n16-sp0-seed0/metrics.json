@@ -1,0 +1,51 @@
+{
+  "ok": 16,
+  "failed": 0,
+  "total": 16,
+  "wall_time_s": 3.037279274314642,
+  "ttft_ms": {
+    "p50": 163.16024027764797,
+    "p90": 206.76952600479126,
+    "p99": 206.9972213357687
+  },
+  "itl_ms": {
+    "p50": 90.07102809846401,
+    "p90": 91.68828837573528,
+    "p99": 139.06268030405045
+  },
+  "tpot_ms": {
+    "p50": 92.52331802441228,
+    "p90": 92.57924791064954,
+    "p99": 95.55845893919468
+  },
+  "e2el_ms": {
+    "p50": 3030.9032555669546,
+    "p90": 3031.1084259301424,
+    "p99": 3031.1326440423727
+  },
+  "input_tokens": 12112,
+  "output_tokens": 512,
+  "output_throughput_tok_s": 168.57192037947584,
+  "total_throughput_tok_s": 4156.351411856452,
+  "request_throughput_rps": 5.26787251185862,
+  "goodput": {
+    "goodput_slos_ms": {
+      "ttft": 1000.0,
+      "tpot": 50.0,
+      "e2el": 5000.0
+    },
+    "good_requests": 0,
+    "request_goodput_rps": 0.0,
+    "slo_attainment": 0.0,
+    "slo_attainment_by_metric": {
+      "ttft": 1.0,
+      "tpot": 0.0,
+      "e2el": 1.0
+    }
+  },
+  "peak_memory_gb": 21.78125,
+  "steady_state_output_throughput_tok_s": 170.68993036498128,
+  "steady_state_duration_s": 2.81797525472939,
+  "steady_state_tokens": 481.0,
+  "extra": {}
+}
