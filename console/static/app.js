@@ -67,6 +67,7 @@
     Object.entries(attrs).forEach(([key, value]) => {
       if (value === undefined || value === null || value === false) return;
       if (key === "text") node.textContent = String(value);
+      else if (key === "className") node.setAttribute("class", String(value));
       else node.setAttribute(key, String(value));
     });
   }
