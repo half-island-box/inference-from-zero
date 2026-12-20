@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -301,3 +302,177 @@ def test_cli_parse_args() -> None:
     assert custom.bench_dir == Path("/tmp/bench")
     assert custom.host == "0.0.0.0"
     assert custom.port == 9000
+
+
+def _legacy_golden(
+    kind: str,
+    *,
+    timing: str = "full",
+    outputs: list[list[int]] | None = None,
+    itl_scale: float = 1.0,
+) -> dict:
+    case_outputs = outputs or [[1, 2, 3], [4, 5, 6]]
+    cases = []
+    for index, output_ids in enumerate(case_outputs):
+        case = {
+            "id": f"p{index:02d}",
+            "prompt": f"prompt {index}",
+            "input_ids": [1, 2][: index + 1] + [3],
+            "output_ids": output_ids,
+            "stop_reason": "length",
+        }
+        if timing == "full":
+            case["timing"] = {
+                "ttft_ms": 10.0 if index == 0 else 8.0,
+                "itl_ms": [2.0 * itl_scale, 3.0 * itl_scale],
+            }
+        elif timing == "decode":
+            case["timing"] = {"decode_ms": [9.0, 3.0 + index]}
+        cases.append(case)
+    return {
+        "kind": kind,
+        "created_at": "2026-12-20T13:00:00Z",
+        "meta": {"model": "Qwen/Qwen3-0.6B", "page_size": 16},
+        "sampling": {"max_tokens": 3},
+        "prompt_source": "tests",
+        "logits_file": "logits.npz",
+        "cases": cases,
+    }
+
+
+def _legacy_hf_payload() -> dict:
+    return {
+        "kind": "bench",
+        "backend": "hf",
+        "created_at": "2026-12-20T12:30:00Z",
+        "meta": {"model": "Qwen/Qwen3-0.6B"},
+        "config": {"seed": 0},
+        "summary": {
+            "load": {"name": "short", "input_lens": [8], "output_lens": [3]},
+            "requests": 1,
+            "total_output_tokens": 3,
+            "wall_s": 1.0,
+            "ttft_ms": {"p50": 10.0, "p95": 10.0},
+            "itl_ms": {"p50": 2.0, "p95": 2.0, "p99": 2.0},
+            "throughput_output_tokens_per_s": 3.0,
+            "peak_memory_gb": 0.5,
+        },
+        "per_request": [
+            {"ttft_ms": 10.0, "itl_ms": [2.0, 2.0], "output_tokens": 3, "stop_reason": "length"}
+        ],
+    }
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+
+def test_legacy_artifacts_listed_filtered_detailed_and_compared(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "bench")
+    store.save(_run_record("run-store", created_at="2026-12-20T14:00:00Z"))
+
+    continuous_path = tmp_path / "continuous" / "Qwen__M" / "golden.json"
+    _write_json(continuous_path, _legacy_golden("continuous", timing="full"))
+    (continuous_path.parent / "logits.npz").write_bytes(b"npz-bytes")
+    _write_json(
+        tmp_path / "radix_ps4" / "Qwen__M" / "golden.json",
+        _legacy_golden("continuous", timing="full", itl_scale=10.0),
+    )
+    _write_json(
+        tmp_path / "golden" / "Qwen__M" / "golden.json",
+        _legacy_golden("golden", timing="none"),
+    )
+    _write_json(
+        tmp_path / "paged" / "Qwen__M" / "golden.json",
+        _legacy_golden("paged", timing="decode"),
+    )
+    _write_json(tmp_path / "bench" / "short_hf.json", _legacy_hf_payload())
+
+    client = TestClient(create_app(tmp_path))
+    rows = client.get("/api/runs", params={"limit": 200}).json()
+    ids = {row["run_id"] for row in rows}
+    assert "run-store" in ids
+    assert {
+        "legacy-continuous-continuous__Qwen__M",
+        "legacy-continuous-radix_ps4__Qwen__M",
+        "legacy-golden-golden__Qwen__M",
+        "legacy-paged-paged__Qwen__M",
+        "legacy-bench-hf-bench__short_hf",
+    } <= ids
+    assert len(rows) == 6
+
+    legacy_rows = client.get("/api/runs", params={"source": "legacy_json"}).json()
+    assert len(legacy_rows) == 5
+    assert all(row["source"] == "legacy_json" for row in legacy_rows)
+    bench_rows = client.get("/api/runs", params={"source": "bench_store"}).json()
+    assert [row["run_id"] for row in bench_rows] == ["run-store"]
+
+    assert len(client.get("/api/runs", params={"kind": "continuous"}).json()) == 2
+    assert len(client.get("/api/runs", params={"kind": "golden"}).json()) == 1
+    assert len(client.get("/api/runs", params={"kind": "paged"}).json()) == 1
+    assert len(client.get("/api/runs", params={"kind": "bench-hf"}).json()) == 1
+    assert len(client.get("/api/runs", params={"mode": "continuous"}).json()) == 2
+    assert [
+        row["run_id"] for row in client.get("/api/runs", params={"label": "radix_ps4"}).json()
+    ] == ["legacy-continuous-radix_ps4__Qwen__M"]
+    assert len(client.get("/api/runs", params={"tag": "legacy"}).json()) == 5
+    assert len(client.get("/api/runs", params={"tag": "bench-hf"}).json()) == 1
+    assert [
+        row["run_id"] for row in client.get("/api/runs", params={"commit": "abc1234"}).json()
+    ] == ["run-store"]
+
+    detail = client.get("/api/runs/legacy-continuous-continuous__Qwen__M").json()
+    assert detail["source"] == "legacy_json"
+    assert detail["artifact_kind"] == "continuous"
+    assert detail["capabilities"]["timing"] == "full"
+    assert detail["capabilities"]["has_logits"] is True
+    assert detail["logits"]["size_bytes"] == 9
+    assert len(detail["cases"]) == 2
+    assert detail["cases"][0]["output_ids"] == [1, 2, 3]
+    assert len(detail["requests"]) == 2
+    assert detail["config"]["source_path"] == "continuous/Qwen__M/golden.json"
+
+    golden_detail = client.get("/api/runs/legacy-golden-golden__Qwen__M").json()
+    assert golden_detail["capabilities"]["timing"] == "none"
+    assert golden_detail["summary"]["ttft_ms"] == {}
+    assert len(golden_detail["cases"]) == 2
+
+    gold_vs_cont = client.get(
+        "/api/compare",
+        params={
+            "baseline": "legacy-golden-golden__Qwen__M",
+            "candidate": "legacy-continuous-continuous__Qwen__M",
+        },
+    )
+    assert gold_vs_cont.status_code == 200
+    data = gold_vs_cont.json()
+    assert data["timing_comparable"] is False
+    assert data["comparison_mode"] == "correctness_only"
+    assert data["regressions"] == []
+    assert data["correctness"]["matched"] == 2
+    assert data["correctness"]["total"] == 2
+    assert data["passed"] is True
+
+    cont_vs_radix = client.get(
+        "/api/compare",
+        params={
+            "baseline": "legacy-continuous-continuous__Qwen__M",
+            "candidate": "legacy-continuous-radix_ps4__Qwen__M",
+        },
+    ).json()
+    assert cont_vs_radix["timing_comparable"] is True
+    assert cont_vs_radix["comparison_mode"] == "performance+correctness"
+    assert cont_vs_radix["compatible"] is True
+    assert cont_vs_radix["passed"] is False
+    assert "itl_p50_ms" in cont_vs_radix["regressions"]
+    assert cont_vs_radix["correctness"]["matched"] == 2
+
+    store_vs_legacy = client.get(
+        "/api/compare",
+        params={
+            "baseline": "run-store",
+            "candidate": "legacy-continuous-continuous__Qwen__M",
+        },
+    ).json()
+    assert store_vs_legacy["compatible"] is False

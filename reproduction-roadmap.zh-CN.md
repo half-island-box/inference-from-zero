@@ -2070,11 +2070,12 @@ flowchart LR
 
 - `console/server.py`：FastAPI 工厂 `create_app(bench_dir)`，只读路由 `/api/health`、`/api/runs`（model/label/mode/commit/tag/limit）、`/api/runs/{run_id}`、`/api/compare`（阈值参数），静态资源 `GET /`、`/static/*`；空目录不创建 DB；CLI `python -m console.server --port 8000`（默认 `127.0.0.1`；数据目录默认 `out`，自动识别 `out/bench`）；
 - `console/static/`：原生 JS + SVG 图表，零外部依赖/无构建；统一浅色/深色 CSS 变量与验证过的色板；图表带 hover tooltip、可展开数据表和键盘可达的表格行；
-- 详情图表：延迟分位分组柱状、队列/KV/显存/缓存命中率折线、输入 tokens vs TTFT 散点；Compare 使用两个独立单位图表（ms / tok/s）并展示回归徽标。
+- 详情图表：延迟分位分组柱状、队列/KV/显存/缓存命中率折线、输入 tokens vs TTFT 散点；Compare 使用两个独立单位图表（ms / tok/s）并展示回归徽标；
+- Legacy JSON 适配：`tools/benchkit/adapters.py` + `console/catalog.py` 只读解析 `out/**/golden.json`（golden/paged/continuous/naive）与 `out/bench/*_hf.json`，产出统一模型（`source/artifact_kind/capabilities/cases/logits`）；`golden` 仅正确性、`paged` 为 decode_only、`continuous` 指标推导并标注；`/api/runs` 支持 `source/kind` 过滤，`/api/compare` 增加 token 级正确性对比与 `comparison_mode`（无 timing 时仅正确性对比）；`logits.npz` 仅 stat 不加载。
 
 ```bash
-# CPU 单测（API + 前端资源/DOM id/JS 语法）
-pytest tests/test_console_api.py -q
+# CPU 单测（legacy 适配器 + API + 前端资源/DOM id/JS 语法）
+pytest tests/test_console_adapters.py tests/test_console_api.py -q
 
 # 生成示例数据并启动控制台；--append-log 兼容
 python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \

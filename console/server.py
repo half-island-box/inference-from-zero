@@ -10,8 +10,8 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from tools.benchkit.compare import RegressionThresholds, compare_runs
-from tools.benchkit.store import RunStore
+from console.catalog import ConsoleCatalog
+from tools.benchkit.compare import RegressionThresholds
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -19,23 +19,12 @@ _STATIC_DIR = Path(__file__).resolve().parent / "static"
 class ConsoleBackend:
     def __init__(self, bench_dir: str | Path = "out") -> None:
         self.bench_dir = Path(bench_dir)
-
-    @property
-    def store_dir(self) -> Path:
-        """解析实际数据目录：优先传入目录本身，其次其下的 bench/ 子目录。"""
-        if (self.bench_dir / "runs.sqlite3").exists():
-            return self.bench_dir
-        nested = self.bench_dir / "bench"
-        if (nested / "runs.sqlite3").exists():
-            return nested
-        return self.bench_dir
+        self.catalog = ConsoleCatalog(self.bench_dir)
+        self.store_dir = self.catalog.store_dir
 
     @property
     def has_store(self) -> bool:
-        return (self.store_dir / "runs.sqlite3").exists()
-
-    def _store(self) -> RunStore:
-        return RunStore(self.store_dir)
+        return self.catalog.has_store
 
     def list_runs(
         self,
@@ -45,23 +34,31 @@ class ConsoleBackend:
         mode: str | None = None,
         commit: str | None = None,
         tag: str | None = None,
+        source: str | None = None,
+        kind: str | None = None,
         limit: int | None = 200,
     ) -> list[dict[str, Any]]:
-        if not self.has_store:
-            return []
-        return self._store().list_runs(
+        return self.catalog.list_runs(
             model=model,
             label=label,
             mode=mode,
-            git_commit=commit,
+            commit=commit,
             tag=tag,
+            source=source,
+            kind=kind,
             limit=limit,
         )
 
-    def get_record(self, run_id: str) -> Any:
-        if not self.has_store:
-            return None
-        return self._store().get(run_id)
+    def get_record(self, run_id: str) -> dict[str, Any] | None:
+        return self.catalog.get_artifact(run_id)
+
+    def compare(
+        self,
+        baseline: dict[str, Any],
+        candidate: dict[str, Any],
+        thresholds: RegressionThresholds | None = None,
+    ) -> dict[str, Any]:
+        return self.catalog.compare(baseline, candidate, thresholds)
 
     def health(self) -> dict[str, Any]:
         return {
@@ -88,6 +85,8 @@ def create_app(bench_dir: str | Path = "out") -> FastAPI:
         mode: str | None = Query(default=None),
         git_commit: str | None = Query(default=None, alias="commit"),
         tag: str | None = Query(default=None),
+        source: str | None = Query(default=None),
+        kind: str | None = Query(default=None),
         limit: int = Query(default=200, ge=1, le=2000),
     ) -> list[dict[str, Any]]:
         return backend.list_runs(
@@ -96,6 +95,8 @@ def create_app(bench_dir: str | Path = "out") -> FastAPI:
             mode=mode,
             commit=git_commit,
             tag=tag,
+            source=source,
+            kind=kind,
             limit=limit,
         )
 
@@ -104,7 +105,7 @@ def create_app(bench_dir: str | Path = "out") -> FastAPI:
         record = backend.get_record(run_id)
         if record is None:
             raise HTTPException(status_code=404, detail=f"run not found: {run_id}")
-        return record.to_dict()
+        return record
 
     @app.get("/api/compare")
     def api_compare(
@@ -119,7 +120,7 @@ def create_app(bench_dir: str | Path = "out") -> FastAPI:
         cand = backend.get_record(candidate)
         if cand is None:
             raise HTTPException(status_code=404, detail=f"candidate run not found: {candidate}")
-        result = compare_runs(
+        return backend.compare(
             base,
             cand,
             RegressionThresholds(
@@ -127,12 +128,6 @@ def create_app(bench_dir: str | Path = "out") -> FastAPI:
                 throughput_pct=throughput_threshold,
             ),
         )
-        data = result.to_dict()
-        data["baseline_meta"] = base.meta.to_dict()
-        data["candidate_meta"] = cand.meta.to_dict()
-        data["baseline_correctness"] = base.correctness
-        data["candidate_correctness"] = cand.correctness
-        return data
 
     @app.get("/")
     def index() -> FileResponse:

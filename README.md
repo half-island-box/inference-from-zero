@@ -356,7 +356,8 @@ P3 统一闭环：
 P4 Web 控制台：
 
 - `console/server.py`：只读 FastAPI 后端（`/api/health`、`/api/runs`、`/api/runs/{run_id}`、`/api/compare`）与静态前端服务，默认绑定 `127.0.0.1:8000`；
-- `console/static/`：原生 JS + SVG 单页（Runs 列表过滤 / Run 详情 KPI 与图表 / Compare 对比视图），零外部依赖、浅色与深色主题。
+- `console/static/`：原生 JS + SVG 单页（Runs 列表过滤 / Run 详情 KPI 与图表 / Compare 对比视图），零外部依赖、浅色与深色主题；
+- Legacy JSON 只读适配：`tools/benchkit/adapters.py` + `console/catalog.py` 自动识别 `out/bench/*_hf.json` 与 `out/*/model/golden.json`（golden 仅正确性、paged decode_only、continuous 全 timing 推导标注），支持来源/类型过滤、Cases 明细与 token 级正确性对比；`logits.npz` 仅显示文件大小不加载。
 
 ```bash
 uv pip install -e ".[dev]" --torch-backend=cu128   # 已包含 aiohttp
@@ -386,7 +387,8 @@ pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
        tests/test_server_stats.py tests/test_bench_profiles.py \
        tests/test_bench_datasets.py tests/test_bench_server_ctl.py \
        tests/test_bench_compare.py tests/test_bench_offline.py \
-       tests/test_bench_runner.py tests/test_console_api.py -q
+       tests/test_bench_runner.py tests/test_console_api.py \
+       tests/test_console_adapters.py -q
 ```
 
 ## 采样语义（后续所有阶段复用）
@@ -475,8 +477,10 @@ tests/
   test_bench_offline.py  # P3 离线引擎基准适配（CPU 小模型）
   test_bench_runner.py   # P3 统一 runner 端到端（CPU 假服务/子进程）
   test_console_api.py    # P4 控制台 API / 静态资源 / 前端 DOM 与语法（CPU）
+  test_console_adapters.py # P4 legacy JSON 只读适配与正确性对比（CPU）
 console/
   server.py              # P4 只读 FastAPI 后端
+  catalog.py             # P4 统一 Catalog（bench store + legacy JSON）
   static/                # P4 单页前端（index.html / app.js / styles.css）
   fake_openai_server.py  # 测试用假 OpenAI 兼容服务
   test_model_dir.py      # 模型下载目录解析（CPU）

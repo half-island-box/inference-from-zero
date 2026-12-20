@@ -687,15 +687,77 @@ flowchart LR
 - **图表规范（dataviz）**：采用验证过的默认分类色板（浅色 `#257de0/#f47230/#00b894`，深色 `#338ced/#e76624/#00a888`，三系列全对通过 CVD 校验）；亮色低对比槽位通过图例文字、tooltip 与每个图表的「数据表」折叠表格提供 relief；单系列不显示图例；同一图表仅一个 y 轴；2px 折线、4px 圆角柱顶、柱间 2px 间隙、点标记表面描边；所有图表带 hover tooltip / 最近点高亮，并附可展开数据表；浅色/深色主题由 CSS 变量与 `prefers-color-scheme` 切换；
 - **安全**：所有来自后端的文本（run_id、tag、错误信息、配置值）通过 `textContent` / `createTextNode` 插入 DOM，不拼接 innerHTML。
 
-### 9.4 P4 测试
+### 9.4 Legacy JSON 只读适配（P4 扩展）
+
+`out/` 除 `bench/` 外还有 `golden/`、`paged/`、`continuous/`、`radix_ps*/`、`stage7_fi/` 下的 `golden.json`，以及 `bench/*_hf.json`。它们不是 `RunRecord` 格式，由 `tools/benchkit/adapters.py` 与 `console/catalog.py` 只读适配后合并展示，不改原始文件、不写入 `runs.sqlite3`。
+
+```mermaid
+flowchart LR
+    subgraph OUT["out/"]
+        BS["bench/runs.sqlite3 + runs/"]
+        HF["bench/*_hf.json"]
+        GJ["*/<model>/golden.json<br/>(golden/paged/continuous/naive)"]
+        NPZ["logits.npz（仅 stat 大小，不加载）"]
+    end
+    subgraph ADP["tools/benchkit/adapters.py"]
+        A1["BenchStore（现有）"]
+        A2["HF bench JSON 适配"]
+        A3["golden/paged/continuous 适配"]
+    end
+    CAT["ConsoleCatalog<br/>合并 / 稳定 id / 过滤 / mtime 缓存"]
+    API["/api/runs · /api/runs/{id} · /api/compare"]
+    UI["Runs / Detail / Compare<br/>来源徽标 · 条件图表 · Cases 表 · 正确性卡片"]
+    BS --> A1
+    HF --> A2
+    GJ --> A3
+    NPZ -.-> A3
+    A1 --> CAT
+    A2 --> CAT
+    A3 --> CAT
+    CAT --> API --> UI
+```
+
+**映射口径**
+
+| 来源 | `artifact_kind` | `timing` | 指标与推导 | 正确性 |
+| --- | --- | --- | --- | --- |
+| `bench/runs.sqlite3` | `serving` / `offline` | `full` | 原有完整指标 | 原有 `correctness` 字段 |
+| `bench/*_hf.json` | `bench-hf` | `full` | 由 `per_request` 重算 p50/p90/p99；`wall_s`、吞吐、峰值显存取 summary；`e2el/tpot` 为推导值 | 无 token ids |
+| `golden`（无 timing） | `golden` | `none` | 仅 ok/failed/total；时延指标为空，不画性能图 | 20 条 `output_ids` 可逐 token 对比 |
+| `paged`（`decode_ms`） | `paged` | `decode_only` | ITL 取 `decode_ms`；TTFT/TPOT/E2EL 置空；wall/吞吐推导并标注 | 有 `output_ids` |
+| `continuous` / `naive` | `continuous` / `naive` | `full` | `ttft_ms/itl_ms`（或 `prefill_ms/decode_ms`）直接使用；`wall/e2e/tpot/吞吐/steady` 为推导并标注 | 有 `output_ids` |
+
+- 稳定 id：`legacy-<kind>-<相对路径slug>`（如 `legacy-continuous-radix_ps4__Qwen__Qwen3-0.6B`）；
+- 统一模型在 `RunRecord` 字段外附加 `source`、`artifact_kind`、`source_path`、`capabilities`（`timing/correctness/derived_metrics/has_server_stats/has_logits`）、`cases`、`logits`（文件路径/存在/大小）；
+- 缓存：`ConsoleCatalog` 按 `(path, mtime_ns, size)` 缓存解析结果；`logits.npz` 只做 `stat`，不读取二进制内容。
+
+**API 扩展**
+
+- `GET /api/runs` 新增 `source`（`bench_store|legacy_json`）、`kind` 过滤，返回项带 `source/artifact_kind/capabilities/source_path`；
+- `GET /api/runs/{run_id}` 支持 `legacy-...` id，返回 `cases/ capabilities/logits/config`；
+- `GET /api/compare`：
+  - 双方都有 timing 时执行现有延迟/吞吐/失败回归对比，并附加正确性对比；
+  - 任一方无 timing（如 `golden`）时 `timing_comparable=false`，跳过性能回归，`comparison_mode=correctness_only`，结果由 token 级匹配决定；
+  - `correctness` 返回 `{comparable, matched, total, mismatches:[{id, first_diff, baseline_len, candidate_len}], missing_in_baseline, missing_in_candidate}`；
+  - legacy vs legacy 比较时以 `mode=legacy` 放宽不同阶段目录之间的 mode 兼容检查；`bench_store` 与 legacy 仍因 mode 不同判为不兼容；
+  - 响应新增 `timing_comparable`、`comparison_mode`、`capabilities`。
+
+**前端扩展**
+
+- Runs：新增「来源 / 类型」列与徽标（`仅正确性` / `decode only` / `含推导`），筛选栏新增来源、类型（Mode 选项按数据动态生成）；
+- Detail：顶部适配提示条；`golden` 隐藏时延图表仅显示提示/Cases；`paged` 展示 decode 步耗时图；有 timing 的 legacy 展示分位/散点与「推导」标注；新增 Cases 表、Logits 文件卡（路径+大小）；无请求数据时不渲染空「请求明细」；
+- Compare：新增「正确性对比」卡片（匹配数、差异 case 表、缺失 case）；`timing_comparable=false` 时隐藏性能图/指标表并提示仅展示正确性；原有性能对比与配置差异保留。
+
+### 9.5 P4 测试
 
 | 测试文件 | 覆盖范围 |
 | --- | --- |
-| `tests/test_console_api.py` | `/api/health`、`/api/runs` 过滤与 limit、`/api/runs/{id}` 详情/404、`/api/compare` 阈值/不兼容/404/422、空 `bench_dir` 只读（不创建 DB）、静态资源、HTML↔JS DOM id 一致性、`node --check` 语法、CLI 参数 |
+| `tests/test_console_api.py` | `/api/health`、`/api/runs` 过滤（含 source/kind）与 limit、`/api/runs/{id}` 详情/404、`/api/compare` 阈值/不兼容/404/422、legacy JSON 列表/详情/正确性对比、空 `bench_dir` 只读、静态资源、HTML↔JS DOM id 一致性、`node --check` 语法、CLI 参数 |
+| `tests/test_console_adapters.py` | golden/paged/continuous/bench-hf 适配、指标推导与占位、`capabilities`、logits 只 stat、稳定 id、缓存、非法 JSON 忽略、`compare_cases`/`compare_artifacts` 各模式 |
 
 ```bash
-# CPU：控制台测试（含假数据 API 与前端语法/DOM id 校验）
-pytest tests/test_console_api.py -q
+# CPU：控制台测试（含 legacy 适配器 / 假数据 API / 前端语法与 DOM id 校验）
+pytest tests/test_console_adapters.py tests/test_console_api.py -q
 
 # GPU 主机或本地：生成示例 run -> 启动控制台预览
 python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
@@ -721,5 +783,5 @@ python -m console.server --host 127.0.0.1 --port 8000
 - [x] P1 数据协议 + 落盘（`tools/benchkit/{schema,client,datasets,aggregate,store}.py`，`scripts/bench_serving.py --record`）
 - [x] P2 服务端观测面（`metrics/stats.py`、Scheduler 埋点与 `stats_snapshot`、`/stats` + `/metrics`、真实 usage、`sampler.py` + `--sample-interval`）
 - [x] P3 统一 runner + 负载矩阵（`profiles.py`、`server_ctl.py`、`runner.py`、`offline.py`、`compare.py`、steady-state、SQLite 迁移）
-- [x] P4 Web 控制台 MVP（`console/server.py` API + 原生 JS/SVG 单页：Runs / Detail / Compare）
+- [x] P4 Web 控制台 MVP + Legacy JSON 只读适配（`console/server.py` + `console/catalog.py` + `tools/benchkit/adapters.py` + 原生 JS/SVG 单页）
 - [ ] P5 闭环收尾

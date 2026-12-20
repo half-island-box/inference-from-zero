@@ -118,6 +118,13 @@
     return String(Math.round(value * 100) / 100);
   }
 
+  function formatBytes(value) {
+    if (!isNum(value)) return "—";
+    if (value >= 1024 * 1024) return (value / 1024 / 1024).toFixed(2) + " MB";
+    if (value >= 1024) return (value / 1024).toFixed(1) + " KB";
+    return Math.round(value) + " B";
+  }
+
   function median(values) {
     if (!values || values.length === 0) return null;
     const sorted = values.slice().sort((a, b) => a - b);
@@ -804,6 +811,12 @@
   function populateFilterOptions() {
     const models = Array.from(new Set(state.allRuns.map((run) => run.model).filter(Boolean))).sort();
     const labels = Array.from(new Set(state.allRuns.map((run) => run.label).filter(Boolean))).sort();
+    const modes = Array.from(
+      new Set(state.allRuns.map((run) => run.mode || run.artifact_kind).filter(Boolean))
+    ).sort();
+    const kinds = Array.from(
+      new Set(state.allRuns.map((run) => run.artifact_kind || run.mode).filter(Boolean))
+    ).sort();
     setSelectOptions(
       $("#filter-model"),
       [{ value: "", label: "全部" }, ...models.map((value) => ({ value, label: value }))],
@@ -814,6 +827,16 @@
       [{ value: "", label: "全部" }, ...labels.map((value) => ({ value, label: value }))],
       true
     );
+    setSelectOptions(
+      $("#filter-mode"),
+      [{ value: "", label: "全部" }, ...modes.map((value) => ({ value, label: value }))],
+      true
+    );
+    setSelectOptions(
+      $("#filter-kind"),
+      [{ value: "", label: "全部" }, ...kinds.map((value) => ({ value, label: value }))],
+      true
+    );
   }
 
   function currentFilters() {
@@ -821,9 +844,29 @@
       model: $("#filter-model").value,
       label: $("#filter-label").value,
       mode: $("#filter-mode").value,
+      source: $("#filter-source").value,
+      kind: $("#filter-kind").value,
       tag: $("#filter-tag").value.trim(),
       commit: $("#filter-commit").value.trim(),
     };
+  }
+
+  function sourceKindCell(run) {
+    const kind = run.artifact_kind || run.mode || "run";
+    const source = run.source || "bench_store";
+    const caps = run.capabilities || {};
+    const badges = [el("span", { className: "badge info", text: kind })];
+    if (caps.timing === "none") badges.push(el("span", { className: "tag", text: "仅正确性" }));
+    else if (caps.timing === "decode_only") {
+      badges.push(el("span", { className: "tag", text: "decode only" }));
+    }
+    if ((caps.derived_metrics || []).length) {
+      badges.push(el("span", { className: "tag", text: "含推导" }));
+    }
+    return [
+      el("div", { className: "tags" }, badges),
+      el("div", { className: "muted", style: { fontSize: "11px" }, text: source }),
+    ];
   }
 
   function runsTable(rows) {
@@ -832,6 +875,7 @@
       "Run ID",
       "创建时间",
       "Mode",
+      "来源 / 类型",
       "模型",
       "Label",
       "Tags",
@@ -880,6 +924,7 @@
           el("td", { className: "run-id", text: run.run_id }),
           el("td", { text: run.created_at }),
           el("td", { text: run.mode }),
+          el("td", {}, sourceKindCell(run)),
           el("td", { text: run.model }),
           el("td", { text: run.label }),
           el("td", {}, tagsNode(run.tags)),
@@ -945,28 +990,64 @@
   // ------------------------------------------------------------------ Run 详情
   function kpisFromRun(run) {
     const summary = run.summary || {};
+    const caps = run.capabilities || {};
+    const timing = caps.timing || "full";
+    const derived = caps.derived_metrics || [];
+    const derivedSuffix = (name) => (derived.includes(name) ? "（推导）" : "");
     const ttft = summary.ttft_ms || {};
     const itl = summary.itl_ms || {};
     const tpot = summary.tpot_ms || {};
     const e2el = summary.e2el_ms || {};
     const goodput = summary.goodput;
-    return [
-      kpiTile("请求", `${summary.ok ?? 0} / ${summary.failed ?? 0}`, "", "ok / 失败"),
-      kpiTile("TTFT p50", fmtNum(ttft.p50), "ms", `p99 ${fmtNum(ttft.p99)} ms`),
-      kpiTile("ITL p50", fmtNum(itl.p50), "ms", `p99 ${fmtNum(itl.p99)} ms`),
-      kpiTile("TPOT p50", fmtNum(tpot.p50), "ms", `p99 ${fmtNum(tpot.p99)} ms`),
-      kpiTile("E2EL p50", fmtNum(e2el.p50), "ms", `p99 ${fmtNum(e2el.p99)} ms`),
-      kpiTile("输出吞吐", fmtNum(summary.output_throughput_tok_s), "tok/s", `总吞吐 ${fmtNum(summary.total_throughput_tok_s)} tok/s`),
-      kpiTile("稳态吞吐", fmtNum(summary.steady_state_output_throughput_tok_s), "tok/s", "满 batch 窗口"),
-      kpiTile("请求吞吐", fmtNum(summary.request_throughput_rps, 2), "req/s", `wall ${fmtNum(summary.wall_time_s, 2)} s`),
+    const tiles = [kpiTile("请求", `${summary.ok ?? 0} / ${summary.failed ?? 0}`, "", "ok / 失败")];
+    if (timing === "none") {
+      tiles.push(
+        kpiTile("产物类型", run.artifact_kind || run.mode || "—", "", "无时延数据（正确性基线）"),
+        kpiTile("Cases", `${(run.cases || []).length}`, "条", "可做 token 级对比")
+      );
+      return tiles;
+    }
+    if (timing !== "decode_only") {
+      tiles.push(
+        kpiTile(
+          "TTFT p50",
+          fmtNum(ttft.p50),
+          "ms",
+          `p99 ${fmtNum(ttft.p99)} ms${derivedSuffix("e2el_ms") ? "" : ""}`
+        ),
+        kpiTile("TPOT p50", fmtNum(tpot.p50), "ms", `p99 ${fmtNum(tpot.p99)} ms`),
+        kpiTile("E2EL p50", fmtNum(e2el.p50), "ms", `p99 ${fmtNum(e2el.p99)} ms`)
+      );
+    }
+    tiles.push(
+      kpiTile("ITL p50", fmtNum(itl.p50), "ms", `p99 ${fmtNum(itl.p99)} ms${derivedSuffix("itl_ms")}`),
+      kpiTile(
+        "输出吞吐",
+        fmtNum(summary.output_throughput_tok_s),
+        "tok/s",
+        `总吞吐 ${fmtNum(summary.total_throughput_tok_s)} tok/s${derivedSuffix("output_throughput_tok_s")}`
+      ),
+      kpiTile(
+        "稳态吞吐",
+        fmtNum(summary.steady_state_output_throughput_tok_s),
+        "tok/s",
+        timing === "full" ? "满 batch 窗口" : "decode only 不可用"
+      ),
+      kpiTile(
+        "请求吞吐",
+        fmtNum(summary.request_throughput_rps, 2),
+        "req/s",
+        `wall ${fmtNum(summary.wall_time_s, 2)} s${derivedSuffix("wall_time_s")}`
+      ),
       kpiTile("峰值显存", fmtNum(summary.peak_memory_gb, 2), "GB", "summary.peak_memory_gb"),
       kpiTile(
         "Goodput 达成率",
         goodput && isNum(goodput.slo_attainment) ? fmtPct(goodput.slo_attainment) : "—",
         "",
         goodput ? `good ${goodput.good_requests ?? "—"} 条` : "未设置 SLO"
-      ),
-    ];
+      )
+    );
+    return tiles;
   }
 
   function statsPoints(stats, key, transform) {
@@ -1006,35 +1087,75 @@
     const container = $("#detail-charts");
     clear(container);
     const summary = run.summary || {};
+    const caps = run.capabilities || {};
+    const timing = caps.timing || "full";
     const ttft = summary.ttft_ms || {};
     const itl = summary.itl_ms || {};
     const tpot = summary.tpot_ms || {};
     const e2el = summary.e2el_ms || {};
 
-    const latencyChart = createGroupedBarChart({
-      categories: ["TTFT", "ITL", "TPOT", "E2EL"],
-      series: [
-        {
-          name: "p50",
-          color: SERIES_COLORS[0],
-          values: [ttft.p50, itl.p50, tpot.p50, e2el.p50].map((v) => (isNum(v) ? v : null)),
-        },
-        {
-          name: "p90",
-          color: SERIES_COLORS[1],
-          values: [ttft.p90, itl.p90, tpot.p90, e2el.p90].map((v) => (isNum(v) ? v : null)),
-        },
-        {
-          name: "p99",
-          color: SERIES_COLORS[2],
-          values: [ttft.p99, itl.p99, tpot.p99, e2el.p99].map((v) => (isNum(v) ? v : null)),
-        },
-      ],
-      unit: "ms",
-      valueDigits: 1,
-      title: "延迟分位",
-    });
-    container.appendChild(chartCard("延迟分位", "TTFT / ITL / TPOT / E2EL 的 p50 / p90 / p99 (ms)", latencyChart));
+    if (timing === "none") {
+      container.appendChild(
+        chartCard(
+          "时延图表",
+          "该产物为正确性基线，无 timing 数据",
+          emptyState("无时延数据；请查看下方 Cases 明细或与其它 run 做正确性对比")
+        )
+      );
+      return;
+    }
+
+    if (timing === "decode_only") {
+      const itlChart = createGroupedBarChart({
+        categories: ["ITL"],
+        series: [
+          { name: "p50", color: SERIES_COLORS[0], values: [itl.p50] },
+          { name: "p90", color: SERIES_COLORS[1], values: [itl.p90] },
+          { name: "p99", color: SERIES_COLORS[2], values: [itl.p99] },
+        ],
+        unit: "ms",
+        valueDigits: 1,
+        title: "decode 步耗时",
+      });
+      container.appendChild(
+        chartCard(
+          "decode 步耗时",
+          "decode_only：仅有 decode_ms 分布，无 TTFT / E2EL",
+          itlChart
+        )
+      );
+    } else {
+      const latencyChart = createGroupedBarChart({
+        categories: ["TTFT", "ITL", "TPOT", "E2EL"],
+        series: [
+          {
+            name: "p50",
+            color: SERIES_COLORS[0],
+            values: [ttft.p50, itl.p50, tpot.p50, e2el.p50].map((v) => (isNum(v) ? v : null)),
+          },
+          {
+            name: "p90",
+            color: SERIES_COLORS[1],
+            values: [ttft.p90, itl.p90, tpot.p90, e2el.p90].map((v) => (isNum(v) ? v : null)),
+          },
+          {
+            name: "p99",
+            color: SERIES_COLORS[2],
+            values: [ttft.p99, itl.p99, tpot.p99, e2el.p99].map((v) => (isNum(v) ? v : null)),
+          },
+        ],
+        unit: "ms",
+        valueDigits: 1,
+        title: "延迟分位",
+      });
+      container.appendChild(
+        chartCard(
+          "延迟分位",
+          "TTFT / ITL / TPOT / E2EL 的 p50 / p90 / p99 (ms)",
+          latencyChart
+        )
+      );
+    }
 
     const stats = run.server_stats || [];
     if (stats.length > 0) {
@@ -1093,8 +1214,14 @@
           )
         );
       }
-    } else {
-      container.appendChild(chartCard("服务端时序", "该 run 未采集 server_stats（离线或未开启采样）", emptyState("无服务端时序数据")));
+    } else if (run.source !== "legacy_json") {
+      container.appendChild(
+        chartCard(
+          "服务端时序",
+          "该 run 未采集 server_stats（离线或未开启采样）",
+          emptyState("无服务端时序数据")
+        )
+      );
     }
 
     const requests = run.requests || [];
@@ -1106,19 +1233,61 @@
       if (record.ok === false) failedPoints.push(entry);
       else okPoints.push(entry);
     });
-    const scatterSeries = [{ name: "成功", color: SERIES_COLORS[0], points: okPoints }];
-    if (failedPoints.length) {
-      scatterSeries.push({ name: "失败", color: STATUS_CRITICAL, points: failedPoints });
+    if (okPoints.length || failedPoints.length) {
+      const scatterSeries = [{ name: "成功", color: SERIES_COLORS[0], points: okPoints }];
+      if (failedPoints.length) {
+        scatterSeries.push({ name: "失败", color: STATUS_CRITICAL, points: failedPoints });
+      }
+      const scatterChart = createScatterChart({
+        series: scatterSeries,
+        xLabel: "输入 tokens",
+        yLabel: "TTFT (ms)",
+        title: "请求散点",
+      });
+      container.appendChild(
+        chartCard("请求散点", "输入 token 数 vs TTFT (ms)，每点一个请求", scatterChart)
+      );
     }
-    const scatterChart = createScatterChart({
-      series: scatterSeries,
-      xLabel: "输入 tokens",
-      yLabel: "TTFT (ms)",
-      title: "请求散点",
-    });
-    container.appendChild(
-      chartCard("请求散点", "输入 token 数 vs TTFT (ms)，每点一个请求", scatterChart)
+  }
+
+  function casesCard(cases) {
+    const thead = el(
+      "thead",
+      {},
+      el(
+        "tr",
+        {},
+        ["Case ID", "Prompt 摘要", "输入 tokens", "输出 tokens", "stop_reason", "output_ids 预览"].map(
+          (column) => el("th", { text: column })
+        )
+      )
     );
+    const tbody = el(
+      "tbody",
+      {},
+      cases.map((item) => {
+        const prompt = String(item.prompt || "");
+        const promptView = prompt.length > 80 ? prompt.slice(0, 80) + "…" : prompt;
+        const ids = item.output_ids || [];
+        const preview =
+          ids.slice(0, 12).join(", ") + (ids.length > 12 ? ` … (+${ids.length - 12})` : "");
+        return el("tr", {}, [
+          el("td", { text: item.id }),
+          el("td", { className: "scroll-cell", text: promptView, title: prompt }),
+          el("td", { text: formatCellInt(item.input_tokens) }),
+          el("td", { text: formatCellInt(item.output_tokens) }),
+          el("td", { text: item.stop_reason || "—" }),
+          el("td", { className: "scroll-cell", text: preview }),
+        ]);
+      })
+    );
+    return el("div", { className: "card" }, [
+      el("h2", { text: "Cases 明细" }),
+      el("div", { className: "card-sub", text: `共 ${cases.length} 条 case` }),
+      el("div", { className: "table-wrap" }, [
+        el("table", { className: "data-table" }, [thead, tbody]),
+      ]),
+    ]);
   }
 
   function renderDetailSections(run) {
@@ -1137,11 +1306,31 @@
         ])
       );
     }
-    const requests = run.requests || [];
-    if (!requests.length) {
+    if (run.logits && run.logits.exists) {
       container.appendChild(
-        el("div", { className: "card" }, [el("h2", { text: "请求明细" }), emptyState("无请求记录")])
+        el("div", { className: "card" }, [
+          el("h2", { text: "Logits 文件" }),
+          el("div", {
+            className: "card-sub",
+            text: `${run.logits.path} · ${formatBytes(run.logits.size_bytes)}（控制台不加载 npz，logits 容差对比请用 tools/compare.py）`,
+          }),
+        ])
       );
+    }
+    const cases = run.cases || [];
+    if (cases.length) container.appendChild(casesCard(cases));
+    const requests = run.requests || [];
+    const timing = (run.capabilities && run.capabilities.timing) || "full";
+    const showRequests = requests.length > 0 && timing !== "none";
+    if (!showRequests) {
+      if (!cases.length) {
+        container.appendChild(
+          el("div", { className: "card" }, [
+            el("h2", { text: "请求明细" }),
+            emptyState("无请求记录"),
+          ])
+        );
+      }
       return;
     }
     const shown = requests.slice(0, 300);
@@ -1226,7 +1415,25 @@
       clear($("#detail-tags"));
       if (meta.tags && meta.tags.length) $("#detail-tags").appendChild(tagsNode(meta.tags));
       const notes = $("#detail-notes");
-      notes.textContent = meta.notes ? `备注：${meta.notes}` : "";
+      clear(notes);
+      if (meta.notes) notes.appendChild(el("div", { text: `备注：${meta.notes}` }));
+      const caps = run.capabilities || {};
+      if (
+        run.source === "legacy_json" ||
+        caps.timing !== "full" ||
+        (caps.derived_metrics && caps.derived_metrics.length)
+      ) {
+        const parts = [];
+        if (run.source === "legacy_json") parts.push(`来源：${run.source_path || "legacy_json"}`);
+        if (caps.timing) parts.push(`timing: ${caps.timing}`);
+        if (caps.derived_metrics && caps.derived_metrics.length) {
+          parts.push(`推导指标：${caps.derived_metrics.join(", ")}`);
+        }
+        if (run.logits && run.logits.exists) {
+          parts.push(`logits: ${run.logits.path} (${formatBytes(run.logits.size_bytes)})`);
+        }
+        if (parts.length) notes.appendChild(el("div", { className: "notice", text: parts.join(" · ") }));
+      }
       clear($("#detail-kpis"));
       kpisFromRun(run).forEach((tile) => $("#detail-kpis").appendChild(tile));
       renderDetailCharts(run);
@@ -1309,10 +1516,74 @@
     });
   }
 
+  function correctnessCard(correctness) {
+    if (!correctness || !correctness.comparable) return null;
+    const passed =
+      correctness.matched === correctness.total &&
+      !(correctness.missing_in_baseline || []).length &&
+      !(correctness.missing_in_candidate || []).length;
+    const children = [
+      el("h2", { text: "正确性对比" }),
+      el("div", { className: "status-line" }, [
+        badge(passed ? "✓ 一致" : "✕ 存在差异", passed ? "good" : "critical"),
+        " ",
+        `token 级匹配 ${correctness.matched} / ${correctness.total} 个 case`,
+      ]),
+    ];
+    if ((correctness.mismatches || []).length) {
+      const thead = el(
+        "thead",
+        {},
+        el(
+          "tr",
+          {},
+          ["Case ID", "首个不同位置", "baseline 长度", "candidate 长度"].map((c) =>
+            el("th", { text: c })
+          )
+        )
+      );
+      const tbody = el(
+        "tbody",
+        {},
+        correctness.mismatches.map((item) =>
+          el("tr", {}, [
+            el("td", { text: item.id }),
+            el("td", { text: item.first_diff }),
+            el("td", { text: item.baseline_len }),
+            el("td", { text: item.candidate_len }),
+          ])
+        )
+      );
+      children.push(
+        el("div", { className: "table-wrap" }, [
+          el("table", { className: "data-table" }, [thead, tbody]),
+        ])
+      );
+    }
+    const missingBase = correctness.missing_in_baseline || [];
+    const missingCand = correctness.missing_in_candidate || [];
+    if (missingBase.length || missingCand.length) {
+      const parts = [];
+      if (missingBase.length) parts.push(`baseline 缺少 case：${missingBase.join(", ")}`);
+      if (missingCand.length) parts.push(`candidate 缺少 case：${missingCand.join(", ")}`);
+      children.push(el("div", { className: "card-sub", text: parts.join("；") }));
+    }
+    return el("div", { className: "card", style: { marginBottom: "14px" } }, children);
+  }
+
   function renderCompare(data) {
     const container = $("#compare-result");
     clear(container);
     const passed = Boolean(data.passed);
+    const comparisonMode = data.comparison_mode || "performance";
+    const modeLabel =
+      comparisonMode === "correctness_only"
+        ? "仅正确性"
+        : comparisonMode === "performance+correctness"
+          ? "性能 + 正确性"
+          : comparisonMode === "performance"
+            ? "性能"
+            : "无可比指标";
     const verdict = el("div", { className: "verdict " + (passed ? "pass" : "fail") }, [
       el("span", {
         className: "verdict-status",
@@ -1321,6 +1592,7 @@
       el("span", {
         text: `${data.candidate_run_id} vs ${data.baseline_run_id}`,
       }),
+      badge(modeLabel, "info"),
     ]);
     if (!data.compatible) {
       verdict.appendChild(badge("不兼容", "critical"));
@@ -1343,6 +1615,10 @@
     ].filter(Boolean).join(" · ") });
     container.appendChild(metaLine);
 
+    const correctnessNode = correctnessCard(data.correctness);
+    if (correctnessNode) container.appendChild(correctnessNode);
+
+    const timingComparable = data.timing_comparable !== false;
     const metrics = data.metrics || [];
     const latencyLabels = {
       ttft_p50_ms: "TTFT p50",
@@ -1370,7 +1646,14 @@
       throughputLabels,
       "tok/s"
     );
-    if (latencyChart || throughputChart) {
+    if (!timingComparable) {
+      container.appendChild(
+        el("div", { className: "card", style: { marginBottom: "14px" } }, [
+          el("h2", { text: "时延 / 吞吐对比" }),
+          el("div", { className: "card-sub", text: "至少一方缺少 timing 数据，跳过性能指标对比，仅展示正确性结果" }),
+        ])
+      );
+    } else if (latencyChart || throughputChart) {
       const grid = el("div", { className: "compare-grid" });
       if (latencyChart) {
         grid.appendChild(chartCard("延迟对比 (ms)", "baseline vs candidate", latencyChart));
@@ -1381,6 +1664,7 @@
       container.appendChild(grid);
     }
 
+    if (timingComparable) {
     const tableHead = el(
       "thead",
       {},
@@ -1414,6 +1698,7 @@
         ]),
       ])
     );
+    }
 
     const diffKeys = Object.keys(data.config_diff || {}).sort();
     if (diffKeys.length) {
@@ -1555,13 +1840,17 @@
       $("#filter-model").value = "";
       $("#filter-label").value = "";
       $("#filter-mode").value = "";
+      $("#filter-source").value = "";
+      $("#filter-kind").value = "";
       $("#filter-tag").value = "";
       $("#filter-commit").value = "";
       applyFilters();
     });
-    ["filter-model", "filter-label", "filter-mode"].forEach((id) => {
-      $("#" + id).addEventListener("change", applyFilters);
-    });
+    ["filter-model", "filter-label", "filter-mode", "filter-source", "filter-kind"].forEach(
+      (id) => {
+        $("#" + id).addEventListener("change", applyFilters);
+      }
+    );
     ["filter-tag", "filter-commit"].forEach((id) => {
       $("#" + id).addEventListener("keydown", (event) => {
         if (event.key === "Enter") applyFilters();

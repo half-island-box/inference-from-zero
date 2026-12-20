@@ -270,11 +270,15 @@ table.data-table th:nth-child(2),
 table.data-table th:nth-child(3),
 table.data-table th:nth-child(4),
 table.data-table th:nth-child(5),
+table.data-table th:nth-child(6),
+table.data-table th:nth-child(7),
 table.data-table td:nth-child(1),
 table.data-table td:nth-child(2),
 table.data-table td:nth-child(3),
 table.data-table td:nth-child(4),
-table.data-table td:nth-child(5) {
+table.data-table td:nth-child(5),
+table.data-table td:nth-child(6),
+table.data-table td:nth-child(7) {
   text-align: left;
 }
 
@@ -653,4 +657,16 @@ pre.json-block {
   border-radius: 8px;
   background: var(--surface-1);
   color: var(--text-primary);
+}
+
+.notice {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-1);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
 }
