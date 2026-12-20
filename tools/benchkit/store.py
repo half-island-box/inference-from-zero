@@ -210,6 +210,8 @@ class RunStore:
         *,
         model: str | None = None,
         label: str | None = None,
+        mode: str | None = None,
+        git_commit: str | None = None,
         tag: str | None = None,
         limit: int | None = 100,
     ) -> list[dict[str, Any]]:
@@ -221,10 +223,16 @@ class RunStore:
         if label is not None:
             clauses.append("label = ?")
             params.append(label)
+        if mode is not None:
+            clauses.append("mode = ?")
+            params.append(mode)
+        if git_commit is not None:
+            clauses.append("git_commit = ?")
+            params.append(git_commit)
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._connect() as conn:
             rows = conn.execute(
-                f"SELECT {', '.join(_ROW_FIELDS)}, tags_json, artifact_dir FROM runs"
+                f"SELECT {', '.join(_ROW_FIELDS)}, tags_json, summary_json, artifact_dir FROM runs"
                 f"{where} ORDER BY created_at DESC, run_id DESC",
                 tuple(params),
             ).fetchall()
@@ -236,6 +244,7 @@ class RunStore:
                 continue
             item = {field: row[field] for field in _ROW_FIELDS}
             item["tags"] = tags
+            item["summary"] = json.loads(row["summary_json"])
             item["artifact_dir"] = row["artifact_dir"]
             results.append(item)
             if limit is not None and len(results) >= limit:

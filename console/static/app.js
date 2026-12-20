@@ -1,0 +1,1586 @@
+/* Bench Console 单页前端：原生 JS + SVG 图表，无外部依赖 */
+(function () {
+  "use strict";
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const SERIES_COLORS = ["var(--series-1)", "var(--series-2)", "var(--series-3)"];
+  const STATUS_GOOD = "var(--status-good)";
+  const STATUS_CRITICAL = "var(--status-critical)";
+  const STATUS_WARNING = "var(--status-warning)";
+
+  const $ = (selector, root) => (root || document).querySelector(selector);
+  const tooltipEl = $("#tooltip");
+
+  const state = {
+    allRuns: [],
+    runs: [],
+    currentRunId: null,
+  };
+
+  // ------------------------------------------------------------------ DOM 工具
+  function appendChildren(node, children) {
+    if (children === undefined || children === null || children === false) return;
+    if (Array.isArray(children)) {
+      children.forEach((child) => appendChildren(node, child));
+      return;
+    }
+    if (children instanceof Node) {
+      node.appendChild(children);
+      return;
+    }
+    node.appendChild(document.createTextNode(String(children)));
+  }
+
+  function el(tag, attrs, children) {
+    const node = document.createElement(tag);
+    applyAttrs(node, attrs);
+    appendChildren(node, children);
+    return node;
+  }
+
+  function svg(tag, attrs) {
+    const node = document.createElementNS(SVG_NS, tag);
+    applySvgAttrs(node, attrs);
+    return node;
+  }
+
+  function applyAttrs(node, attrs) {
+    if (!attrs) return;
+    Object.entries(attrs).forEach(([key, value]) => {
+      if (value === undefined || value === null || value === false) return;
+      if (key === "className") node.className = value;
+      else if (key === "text") node.textContent = String(value);
+      else if (key === "onClick") node.addEventListener("click", value);
+      else if (key === "onKeydown") node.addEventListener("keydown", value);
+      else if (key === "onInput") node.addEventListener("input", value);
+      else if (key === "onChange") node.addEventListener("change", value);
+      else if (key === "dataset") Object.assign(node.dataset, value);
+      else if (key === "style") Object.assign(node.style, value);
+      else if (key === "value") node.value = value;
+      else node.setAttribute(key, String(value));
+    });
+  }
+
+  function applySvgAttrs(node, attrs) {
+    if (!attrs) return;
+    Object.entries(attrs).forEach(([key, value]) => {
+      if (value === undefined || value === null || value === false) return;
+      if (key === "text") node.textContent = String(value);
+      else node.setAttribute(key, String(value));
+    });
+  }
+
+  function clear(node) {
+    if (node) node.replaceChildren();
+  }
+
+  // ------------------------------------------------------------------ 格式化
+  function isNum(value) {
+    return typeof value === "number" && Number.isFinite(value);
+  }
+
+  function fmtNum(value, digits) {
+    if (!isNum(value)) return "—";
+    return value.toFixed(digits === undefined ? 1 : digits);
+  }
+
+  function fmtInt(value) {
+    if (!isNum(value)) return "—";
+    return Math.round(value).toLocaleString("zh-CN");
+  }
+
+  function fmtPct(value, digits) {
+    if (!isNum(value)) return "—";
+    return (value * 100).toFixed(digits === undefined ? 1 : digits) + "%";
+  }
+
+  function fmtDeltaPct(value) {
+    if (!isNum(value)) return "—";
+    return (value >= 0 ? "+" : "") + (value * 100).toFixed(2) + "%";
+  }
+
+  function fmtMs(value) {
+    return isNum(value) ? value.toFixed(1) + " ms" : "—";
+  }
+
+  function fmtTokS(value) {
+    return isNum(value) ? value.toFixed(1) + " tok/s" : "—";
+  }
+
+  function fmtGb(value) {
+    return isNum(value) ? value.toFixed(2) + " GB" : "—";
+  }
+
+  function fmtTick(value) {
+    const abs = Math.abs(value);
+    if (abs >= 1000) return (value / 1000).toFixed(abs % 1000 === 0 ? 0 : 1) + "k";
+    if (abs > 0 && abs < 1) return value.toFixed(2);
+    return String(Math.round(value * 100) / 100);
+  }
+
+  function median(values) {
+    if (!values || values.length === 0) return null;
+    const sorted = values.slice().sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    if (sorted.length % 2 === 1) return sorted[mid];
+    return (sorted[mid - 1] + sorted[mid]) / 2;
+  }
+
+  // ------------------------------------------------------------------ Tooltip
+  function showTooltip(title, rows, note) {
+    const nodes = [];
+    if (title) nodes.push(el("div", { className: "tt-title", text: title }));
+    (rows || []).forEach((row) => {
+      nodes.push(
+        el("div", { className: "tt-row" }, [
+          el("span", {
+            className: "tt-key",
+            style: { background: row.color || "var(--text-secondary)" },
+          }),
+          el("span", { className: "tt-label", text: row.label }),
+          el("span", { className: "tt-value", text: row.value }),
+        ])
+      );
+    });
+    if (note) nodes.push(el("div", { className: "tt-note", text: note }));
+    tooltipEl.replaceChildren(...nodes);
+    tooltipEl.classList.remove("hidden");
+  }
+
+  function moveTooltip(event) {
+    const padding = 12;
+    const rect = tooltipEl.getBoundingClientRect();
+    let x = event.clientX + padding;
+    let y = event.clientY + padding;
+    if (x + rect.width > window.innerWidth - 8) x = event.clientX - rect.width - padding;
+    if (y + rect.height > window.innerHeight - 8) y = event.clientY - rect.height - padding;
+    tooltipEl.style.left = Math.max(4, x) + "px";
+    tooltipEl.style.top = Math.max(4, y) + "px";
+  }
+
+  function hideTooltip() {
+    tooltipEl.classList.add("hidden");
+  }
+
+  // ------------------------------------------------------------------ 通用图表工具
+  function niceMax(value) {
+    if (!isNum(value) || value <= 0) return 1;
+    const exp = Math.floor(Math.log10(value));
+    const base = Math.pow(10, exp);
+    const frac = value / base;
+    let nice;
+    if (frac <= 1) nice = 1;
+    else if (frac <= 2) nice = 2;
+    else if (frac <= 5) nice = 5;
+    else nice = 10;
+    return nice * base;
+  }
+
+  function roundedTopBarPath(x, y, width, height, radius) {
+    const r = Math.min(radius, width / 2, height);
+    const bottom = y + height;
+    return [
+      "M", x, bottom,
+      "L", x, y + r,
+      "Q", x, y, x + r, y,
+      "L", x + width - r, y,
+      "Q", x + width, y, x + width, y + r,
+      "L", x + width, bottom,
+      "Z",
+    ].join(" ");
+  }
+
+  function buildLegend(items, kind) {
+    if (!items || items.length < 2) return null;
+    const cls = kind === "line" ? "legend-line" : kind === "dot" ? "legend-dot" : "legend-swatch";
+    return el(
+      "div",
+      { className: "legend" },
+      items.map((item) =>
+        el("span", { className: "legend-item" }, [
+          el("span", { className: cls, style: { background: item.color } }),
+          el("span", { text: item.name }),
+        ])
+      )
+    );
+  }
+
+  function dataTableDetails(columns, rows) {
+    const thead = el(
+      "thead",
+      {},
+      el(
+        "tr",
+        {},
+        columns.map((column) => el("th", { text: column }))
+      )
+    );
+    const tbody = el(
+      "tbody",
+      {},
+      rows.map((row) =>
+        el(
+          "tr",
+          {},
+          row.map((cell) => el("td", { text: cell === null || cell === undefined ? "—" : String(cell) }))
+        )
+      )
+    );
+    return el("details", { className: "data-table-details" }, [
+      el("summary", { text: `数据表（${rows.length} 行）` }),
+      el("table", {}, [thead, tbody]),
+    ]);
+  }
+
+  function emptyState(text) {
+    return el("div", { className: "empty-state", text });
+  }
+
+  // 分组柱状图：categories × series[{name,color,values}]
+  function createGroupedBarChart(opts) {
+    const categories = opts.categories || [];
+    const series = opts.series || [];
+    const unit = opts.unit || "";
+    const valueDigits = opts.valueDigits === undefined ? 1 : opts.valueDigits;
+    const width = opts.width || 560;
+    const height = opts.height || 300;
+    const wrap = el("div");
+    if (!categories.length || !series.length) {
+      wrap.appendChild(emptyState("无图表数据"));
+      return wrap;
+    }
+    const legend = buildLegend(
+      series.map((item, index) => ({
+        name: item.name,
+        color: item.color || SERIES_COLORS[index % SERIES_COLORS.length],
+      })),
+      "bar"
+    );
+    if (legend) wrap.appendChild(legend);
+
+    const margin = { top: 10, right: 16, bottom: 42, left: 60 };
+    const plotW = width - margin.left - margin.right;
+    const plotH = height - margin.top - margin.bottom;
+    const allValues = [];
+    series.forEach((item) =>
+      item.values.forEach((value) => {
+        if (isNum(value)) allValues.push(value);
+      })
+    );
+    const maxVal = niceMax(Math.max(0, ...allValues));
+    const root = svg("svg", {
+      viewBox: `0 0 ${width} ${height}`,
+      className: "chart-svg",
+      role: "img",
+      "aria-label": opts.title || "bar chart",
+    });
+    const g = svg("g", { transform: `translate(${margin.left},${margin.top})` });
+
+    for (let i = 0; i <= 4; i += 1) {
+      const value = (maxVal * i) / 4;
+      const y = plotH - (plotH * i) / 4;
+      g.appendChild(svg("line", { x1: 0, x2: plotW, y1: y, y2: y, class: "grid-line" }));
+      g.appendChild(
+        svg("text", { x: -8, y: y + 4, "text-anchor": "end", text: fmtTick(value) })
+      );
+    }
+    g.appendChild(svg("line", { x1: 0, x2: plotW, y1: plotH, y2: plotH, class: "axis-line" }));
+
+    const groupW = plotW / categories.length;
+    const gap = 2;
+    const seriesCount = series.length;
+    const barW = Math.max(2, (groupW * 0.68 - gap * (seriesCount - 1)) / seriesCount);
+    const innerW = barW * seriesCount + gap * (seriesCount - 1);
+
+    categories.forEach((category, ci) => {
+      const groupX = ci * groupW + (groupW - innerW) / 2;
+      const rows = [];
+      series.forEach((item, si) => {
+        const color = item.color || SERIES_COLORS[si % SERIES_COLORS.length];
+        const rawValue = item.values[ci];
+        rows.push({
+          label: item.name,
+          value: isNum(rawValue) ? rawValue.toFixed(valueDigits) + (unit ? " " + unit : "") : "—",
+          color,
+        });
+        if (isNum(rawValue) && rawValue > 0) {
+          const barH = Math.max(1, (rawValue / maxVal) * plotH);
+          const x = groupX + si * (barW + gap);
+          const y = plotH - barH;
+          g.appendChild(
+            svg("path", {
+              d: roundedTopBarPath(x, y, barW, barH, 4),
+              fill: color,
+            })
+          );
+        }
+      });
+      g.appendChild(
+        svg("text", {
+          x: ci * groupW + groupW / 2,
+          y: plotH + 18,
+          "text-anchor": "middle",
+          text: category,
+        })
+      );
+      const hit = svg("rect", {
+        x: ci * groupW,
+        y: 0,
+        width: groupW,
+        height: plotH,
+        fill: "transparent",
+        tabindex: "0",
+        role: "img",
+        "aria-label": `${category}: ${rows.map((r) => r.label + " " + r.value).join(", ")}`,
+      });
+      hit.addEventListener("pointermove", (event) => {
+        showTooltip(category, rows);
+        moveTooltip(event);
+      });
+      hit.addEventListener("pointerleave", hideTooltip);
+      hit.addEventListener("focus", () => showTooltip(category, rows));
+      hit.addEventListener("blur", hideTooltip);
+      g.appendChild(hit);
+    });
+
+    root.appendChild(g);
+    wrap.appendChild(root);
+    const tableRows = categories.map((category, ci) => [
+      category,
+      ...series.map((item) =>
+        isNum(item.values[ci]) ? item.values[ci].toFixed(valueDigits) : "—"
+      ),
+    ]);
+    wrap.appendChild(
+      dataTableDetails(
+        ["类别", ...series.map((item) => item.name + (unit ? ` (${unit})` : ""))],
+        tableRows
+      )
+    );
+    return wrap;
+  }
+
+  // 折线图：series[{name,color,points:[{x,y}]}]
+  function createLineChart(opts) {
+    const width = opts.width || 560;
+    const height = opts.height || 300;
+    const unit = opts.unit || "";
+    const valueDigits = opts.valueDigits === undefined ? 1 : opts.valueDigits;
+    const xLabel = opts.xLabel || "t (s)";
+    const wrap = el("div");
+    const allSeries = (opts.series || [])
+      .map((item, index) => ({
+        name: item.name,
+        color: item.color || SERIES_COLORS[index % SERIES_COLORS.length],
+        points: (item.points || [])
+          .filter((point) => isNum(point.x) && isNum(point.y))
+          .sort((a, b) => a.x - b.x),
+      }))
+      .filter((item) => item.points.length > 0);
+    if (!allSeries.length) {
+      wrap.appendChild(emptyState("无时序数据"));
+      return wrap;
+    }
+    const legend = buildLegend(
+      allSeries.map((item) => ({ name: item.name, color: item.color })),
+      "line"
+    );
+    if (legend) wrap.appendChild(legend);
+
+    const allPoints = allSeries.flatMap((item) => item.points);
+    const xs = allPoints.map((point) => point.x);
+    const ys = allPoints.map((point) => point.y);
+    let xMin = Math.min(...xs);
+    let xMax = Math.max(...xs);
+    if (xMin === xMax) {
+      xMin -= 0.5;
+      xMax += 0.5;
+    }
+    const yMin = 0;
+    const yMax = niceMax(Math.max(0, ...ys));
+    const margin = { top: 10, right: 18, bottom: 42, left: 60 };
+    const plotW = width - margin.left - margin.right;
+    const plotH = height - margin.top - margin.bottom;
+    const sx = (x) => ((x - xMin) / (xMax - xMin)) * plotW;
+    const sy = (y) => plotH - ((y - yMin) / (yMax - yMin || 1)) * plotH;
+
+    const root = svg("svg", {
+      viewBox: `0 0 ${width} ${height}`,
+      className: "chart-svg",
+      role: "img",
+      "aria-label": opts.title || "line chart",
+    });
+    const g = svg("g", { transform: `translate(${margin.left},${margin.top})` });
+
+    for (let i = 0; i <= 4; i += 1) {
+      const value = (yMax * i) / 4;
+      const y = plotH - (plotH * i) / 4;
+      g.appendChild(svg("line", { x1: 0, x2: plotW, y1: y, y2: y, class: "grid-line" }));
+      g.appendChild(
+        svg("text", { x: -8, y: y + 4, "text-anchor": "end", text: fmtTick(value) })
+      );
+    }
+    g.appendChild(svg("line", { x1: 0, x2: plotW, y1: plotH, y2: plotH, class: "axis-line" }));
+    for (let i = 0; i <= 4; i += 1) {
+      const value = xMin + ((xMax - xMin) * i) / 4;
+      const x = (plotW * i) / 4;
+      g.appendChild(
+        svg("text", { x, y: plotH + 18, "text-anchor": "middle", text: fmtTick(value) })
+      );
+    }
+    g.appendChild(
+      svg("text", {
+        x: plotW / 2,
+        y: plotH + 38,
+        "text-anchor": "middle",
+        text: xLabel,
+      })
+    );
+
+    const showMarkers = allPoints.length <= 80;
+    allSeries.forEach((item) => {
+      const points = item.points.map((point) => `${sx(point.x)},${sy(point.y)}`).join(" ");
+      g.appendChild(
+        svg("polyline", {
+          points,
+          fill: "none",
+          stroke: item.color,
+          "stroke-width": 2,
+          "stroke-linejoin": "round",
+          "stroke-linecap": "round",
+        })
+      );
+      if (showMarkers) {
+        item.points.forEach((point) => {
+          g.appendChild(
+            svg("circle", {
+              cx: sx(point.x),
+              cy: sy(point.y),
+              r: 4,
+              fill: item.color,
+              stroke: "var(--surface-1)",
+              "stroke-width": 2,
+            })
+          );
+        });
+      }
+    });
+
+    const crosshair = svg("line", {
+      x1: 0,
+      x2: 0,
+      y1: 0,
+      y2: plotH,
+      stroke: "var(--text-secondary)",
+      "stroke-width": 1,
+      "stroke-dasharray": "3 3",
+      visibility: "hidden",
+    });
+    g.appendChild(crosshair);
+
+    const uniqueXs = Array.from(new Set(allPoints.map((point) => point.x))).sort((a, b) => a - b);
+    const valueMaps = allSeries.map((item) => {
+      const map = new Map();
+      item.points.forEach((point) => map.set(point.x, point.y));
+      return map;
+    });
+    const overlay = svg("rect", {
+      x: 0,
+      y: 0,
+      width: plotW,
+      height: plotH,
+      fill: "transparent",
+    });
+    overlay.addEventListener("pointermove", (event) => {
+      const rect = root.getBoundingClientRect();
+      const scaleX = width / rect.width;
+      const localX = (event.clientX - rect.left) * scaleX - margin.left;
+      if (localX < 0 || localX > plotW) return;
+      const dataX = xMin + (localX / plotW) * (xMax - xMin);
+      let nearestX = uniqueXs[0];
+      let bestDist = Math.abs(nearestX - dataX);
+      uniqueXs.forEach((x) => {
+        const dist = Math.abs(x - dataX);
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearestX = x;
+        }
+      });
+      const pixelX = sx(nearestX);
+      crosshair.setAttribute("x1", String(pixelX));
+      crosshair.setAttribute("x2", String(pixelX));
+      crosshair.setAttribute("visibility", "visible");
+      const rows = allSeries.map((item, index) => {
+        const value = valueMaps[index].get(nearestX);
+        return {
+          label: item.name,
+          color: item.color,
+          value: isNum(value) ? value.toFixed(valueDigits) + (unit ? " " + unit : "") : "—",
+        };
+      });
+      showTooltip(`${xLabel} ${fmtTick(nearestX)}`, rows);
+      moveTooltip(event);
+    });
+    overlay.addEventListener("pointerleave", () => {
+      crosshair.setAttribute("visibility", "hidden");
+      hideTooltip();
+    });
+    g.appendChild(overlay);
+    root.appendChild(g);
+    wrap.appendChild(root);
+
+    const tableRows = uniqueXs.map((x) => [
+      fmtTick(x),
+      ...allSeries.map((item, index) => {
+        const value = valueMaps[index].get(x);
+        return isNum(value) ? value.toFixed(valueDigits) : "—";
+      }),
+    ]);
+    wrap.appendChild(
+      dataTableDetails(
+        [xLabel, ...allSeries.map((item) => item.name + (unit ? ` (${unit})` : ""))],
+        tableRows
+      )
+    );
+    return wrap;
+  }
+
+  // 散点图：series[{name,color,points:[{x,y,record}]}]
+  function createScatterChart(opts) {
+    const width = opts.width || 560;
+    const height = opts.height || 320;
+    const wrap = el("div");
+    const series = (opts.series || [])
+      .map((item, index) => ({
+        name: item.name,
+        color: item.color || SERIES_COLORS[index % SERIES_COLORS.length],
+        points: (item.points || []).filter((point) => isNum(point.x) && isNum(point.y)),
+      }))
+      .filter((item) => item.points.length > 0);
+    if (!series.length) {
+      wrap.appendChild(emptyState("无请求数据"));
+      return wrap;
+    }
+    const legend = buildLegend(
+      series.map((item) => ({ name: item.name, color: item.color })),
+      "dot"
+    );
+    if (legend) wrap.appendChild(legend);
+
+    const allPoints = series.flatMap((item) => item.points);
+    const xs = allPoints.map((point) => point.x);
+    const ys = allPoints.map((point) => point.y);
+    let xMin = Math.min(...xs);
+    let xMax = Math.max(...xs);
+    if (xMin === xMax) {
+      xMin -= 1;
+      xMax += 1;
+    }
+    const yMax = niceMax(Math.max(0, ...ys));
+    const margin = { top: 12, right: 18, bottom: 44, left: 60 };
+    const plotW = width - margin.left - margin.right;
+    const plotH = height - margin.top - margin.bottom;
+    const sx = (x) => ((x - xMin) / (xMax - xMin)) * plotW;
+    const sy = (y) => plotH - (y / (yMax || 1)) * plotH;
+
+    const root = svg("svg", {
+      viewBox: `0 0 ${width} ${height}`,
+      className: "chart-svg",
+      role: "img",
+      "aria-label": opts.title || "scatter chart",
+    });
+    const g = svg("g", { transform: `translate(${margin.left},${margin.top})` });
+    for (let i = 0; i <= 4; i += 1) {
+      const value = (yMax * i) / 4;
+      const y = plotH - (plotH * i) / 4;
+      g.appendChild(svg("line", { x1: 0, x2: plotW, y1: y, y2: y, class: "grid-line" }));
+      g.appendChild(
+        svg("text", { x: -8, y: y + 4, "text-anchor": "end", text: fmtTick(value) })
+      );
+    }
+    for (let i = 0; i <= 4; i += 1) {
+      const value = xMin + ((xMax - xMin) * i) / 4;
+      const x = (plotW * i) / 4;
+      g.appendChild(
+        svg("text", { x, y: plotH + 18, "text-anchor": "middle", text: fmtTick(value) })
+      );
+    }
+    g.appendChild(svg("line", { x1: 0, x2: plotW, y1: plotH, y2: plotH, class: "axis-line" }));
+    g.appendChild(
+      svg("line", { x1: 0, x2: 0, y1: 0, y2: plotH, class: "axis-line" })
+    );
+    g.appendChild(
+      svg("text", { x: plotW / 2, y: plotH + 38, "text-anchor": "middle", text: opts.xLabel })
+    );
+    g.appendChild(
+      svg("text", { x: 8, y: -2, text: opts.yLabel, "text-anchor": "start" })
+    );
+
+    const rendered = [];
+    series.forEach((item) => {
+      item.points.forEach((point) => {
+        const cx = sx(point.x);
+        const cy = sy(point.y);
+        rendered.push({ cx, cy, item, point });
+        g.appendChild(
+          svg("circle", {
+            cx,
+            cy,
+            r: 4,
+            fill: item.color,
+            stroke: "var(--surface-1)",
+            "stroke-width": 2,
+          })
+        );
+      });
+    });
+
+    const hoverRing = svg("circle", {
+      cx: 0,
+      cy: 0,
+      r: 8,
+      fill: "none",
+      stroke: "var(--text-primary)",
+      "stroke-width": 1.5,
+      visibility: "hidden",
+    });
+    g.appendChild(hoverRing);
+
+    const overlay = svg("rect", {
+      x: 0,
+      y: 0,
+      width: plotW,
+      height: plotH,
+      fill: "transparent",
+    });
+    overlay.addEventListener("pointermove", (event) => {
+      const rect = root.getBoundingClientRect();
+      const scaleX = width / rect.width;
+      const scaleY = height / rect.height;
+      const px = (event.clientX - rect.left) * scaleX - margin.left;
+      const py = (event.clientY - rect.top) * scaleY - margin.top;
+      let best = null;
+      let bestDist = 24;
+      rendered.forEach((entry) => {
+        const dist = Math.hypot(entry.cx - px, entry.cy - py);
+        if (dist <= bestDist) {
+          bestDist = dist;
+          best = entry;
+        }
+      });
+      if (!best) {
+        hoverRing.setAttribute("visibility", "hidden");
+        hideTooltip();
+        return;
+      }
+      hoverRing.setAttribute("cx", String(best.cx));
+      hoverRing.setAttribute("cy", String(best.cy));
+      hoverRing.setAttribute("visibility", "visible");
+      const record = best.point.record || {};
+      const rows = [
+        {
+          label: "输入 tokens",
+          color: best.item.color,
+          value: isNum(best.point.x) ? String(best.point.x) : "—",
+        },
+        {
+          label: "TTFT",
+          color: best.item.color,
+          value: fmtMs(best.point.y),
+        },
+        {
+          label: "E2EL",
+          color: best.item.color,
+          value: fmtMs(record.latency_ms),
+        },
+      ];
+      const noteParts = [];
+      if (isNum(record.output_tokens)) noteParts.push(`输出 ${record.output_tokens} tokens`);
+      if (record.finish_reason) noteParts.push(`结束: ${record.finish_reason}`);
+      if (record.error) noteParts.push(`错误: ${record.error}`);
+      showTooltip(`请求 #${record.index !== undefined ? record.index : "?"}`, rows, noteParts.join(" · "));
+      moveTooltip(event);
+    });
+    overlay.addEventListener("pointerleave", () => {
+      hoverRing.setAttribute("visibility", "hidden");
+      hideTooltip();
+    });
+    g.appendChild(overlay);
+    root.appendChild(g);
+    wrap.appendChild(root);
+
+    const sorted = allPoints
+      .map((point) => point.record || {})
+      .sort((a, b) => (a.index || 0) - (b.index || 0))
+      .slice(0, 500);
+    wrap.appendChild(
+      dataTableDetails(
+        ["#", "状态", "输入 tokens", "输出 tokens", "TTFT (ms)", "E2EL (ms)", "错误"],
+        sorted.map((record) => [
+          record.index,
+          record.ok === false ? "失败" : "成功",
+          record.input_tokens,
+          record.output_tokens,
+          isNum(record.ttft_ms) ? record.ttft_ms.toFixed(1) : "—",
+          isNum(record.latency_ms) ? record.latency_ms.toFixed(1) : "—",
+          record.error || "",
+        ])
+      )
+    );
+    return wrap;
+  }
+
+  // ------------------------------------------------------------------ 卡片与表格
+  function kpiTile(label, value, unit, sub) {
+    const valueNode = el("div", { className: "value", text: value });
+    if (unit) valueNode.appendChild(el("span", { className: "unit", text: unit }));
+    return el("div", { className: "kpi" }, [
+      el("div", { className: "label", text: label }),
+      valueNode,
+      sub ? el("div", { className: "sub", text: sub }) : null,
+    ]);
+  }
+
+  function badge(text, cls) {
+    return el("span", { className: "badge " + cls, text });
+  }
+
+  function tagsNode(tags) {
+    return el(
+      "div",
+      { className: "tags" },
+      (tags || []).map((tag) => el("span", { className: "tag", text: tag }))
+    );
+  }
+
+  function renderStatusBadge(ok) {
+    return ok ? badge("✓ 成功", "good") : badge("✕ 失败", "critical");
+  }
+
+  // ------------------------------------------------------------------ API
+  async function api(path) {
+    const response = await fetch(path);
+    if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const body = await response.json();
+        if (body && body.detail) detail = body.detail;
+      } catch (_err) {
+        // ignore
+      }
+      throw new Error(`HTTP ${response.status}: ${detail}`);
+    }
+    return response.json();
+  }
+
+  async function refreshHealth() {
+    const pill = $("#health-pill");
+    try {
+      const health = await api("/api/health");
+      pill.textContent = health.has_store ? "已连接 · 有数据" : "已连接 · 无数据";
+      pill.classList.remove("error");
+      pill.classList.add("ok");
+    } catch (error) {
+      pill.textContent = "连接失败";
+      pill.classList.remove("ok");
+      pill.classList.add("error");
+    }
+  }
+
+  // ------------------------------------------------------------------ Runs 列表
+  function setSelectOptions(select, options, preserve) {
+    const current = preserve ? select.value : "";
+    clear(select);
+    options.forEach((option) => {
+      select.appendChild(el("option", { value: option.value, text: option.label }));
+    });
+    if (preserve && current && options.some((option) => option.value === current)) {
+      select.value = current;
+    } else {
+      select.value = "";
+    }
+  }
+
+  function populateFilterOptions() {
+    const models = Array.from(new Set(state.allRuns.map((run) => run.model).filter(Boolean))).sort();
+    const labels = Array.from(new Set(state.allRuns.map((run) => run.label).filter(Boolean))).sort();
+    setSelectOptions(
+      $("#filter-model"),
+      [{ value: "", label: "全部" }, ...models.map((value) => ({ value, label: value }))],
+      true
+    );
+    setSelectOptions(
+      $("#filter-label"),
+      [{ value: "", label: "全部" }, ...labels.map((value) => ({ value, label: value }))],
+      true
+    );
+  }
+
+  function currentFilters() {
+    return {
+      model: $("#filter-model").value,
+      label: $("#filter-label").value,
+      mode: $("#filter-mode").value,
+      tag: $("#filter-tag").value.trim(),
+      commit: $("#filter-commit").value.trim(),
+    };
+  }
+
+  function runsTable(rows) {
+    if (!rows.length) return emptyState("暂无符合条件的 run");
+    const columns = [
+      "Run ID",
+      "创建时间",
+      "Mode",
+      "模型",
+      "Label",
+      "Tags",
+      "请求 ok/失败",
+      "TTFT p50/p99 (ms)",
+      "ITL p50/p99 (ms)",
+      "TPOT p50 (ms)",
+      "E2EL p50 (ms)",
+      "输出吞吐 (tok/s)",
+      "稳态吞吐 (tok/s)",
+      "请求/秒",
+      "峰值显存 (GB)",
+      "Goodput 达成率",
+    ];
+    const thead = el(
+      "thead",
+      {},
+      el(
+        "tr",
+        {},
+        columns.map((column) => el("th", { text: column }))
+      )
+    );
+    const tbody = el("tbody");
+    rows.forEach((run) => {
+      const summary = run.summary || {};
+      const ttft = summary.ttft_ms || {};
+      const itl = summary.itl_ms || {};
+      const tpot = summary.tpot_ms || {};
+      const e2el = summary.e2el_ms || {};
+      const goodput = summary.goodput;
+      const tr = el(
+        "tr",
+        {
+          className: "clickable",
+          tabindex: "0",
+          onClick: () => openDetail(run.run_id),
+          onKeydown: (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              openDetail(run.run_id);
+            }
+          },
+        },
+        [
+          el("td", { className: "run-id", text: run.run_id }),
+          el("td", { text: run.created_at }),
+          el("td", { text: run.mode }),
+          el("td", { text: run.model }),
+          el("td", { text: run.label }),
+          el("td", {}, tagsNode(run.tags)),
+          el("td", {
+            text: `${run.ok ?? 0} / ${run.failed ?? 0}`,
+          }),
+          el("td", {
+            text: `${fmtNum(ttft.p50)} / ${fmtNum(ttft.p99)}`,
+          }),
+          el("td", { text: `${fmtNum(itl.p50)} / ${fmtNum(itl.p99)}` }),
+          el("td", { text: fmtNum(tpot.p50) }),
+          el("td", { text: fmtNum(e2el.p50) }),
+          el("td", { text: fmtNum(summary.output_throughput_tok_s) }),
+          el("td", { text: fmtNum(summary.steady_state_output_throughput_tok_s) }),
+          el("td", { text: fmtNum(summary.request_throughput_rps) }),
+          el("td", { text: fmtNum(summary.peak_memory_gb, 2) }),
+          el("td", {
+            text: goodput && isNum(goodput.slo_attainment) ? fmtPct(goodput.slo_attainment) : "—",
+          }),
+        ]
+      );
+      tbody.appendChild(tr);
+    });
+    return el("table", { className: "data-table" }, [thead, tbody]);
+  }
+
+  async function applyFilters() {
+    const statusEl = $("#runs-status");
+    const wrap = $("#runs-table-wrap");
+    statusEl.textContent = "加载中…";
+    try {
+      const filters = currentFilters();
+      const params = new URLSearchParams();
+      Object.entries(filters).forEach(([key, value]) => {
+        if (value) params.set(key, value);
+      });
+      const query = params.toString();
+      const rows = await api("/api/runs" + (query ? "?" + query : ""));
+      state.runs = rows;
+      statusEl.textContent = `共 ${rows.length} 条 run`;
+      clear(wrap);
+      wrap.appendChild(runsTable(rows));
+    } catch (error) {
+      statusEl.textContent = `加载失败：${error.message}`;
+      clear(wrap);
+      wrap.appendChild(el("div", { className: "error-box", text: String(error.message) }));
+    }
+  }
+
+  async function refreshAll() {
+    await refreshHealth();
+    try {
+      const all = await api("/api/runs?limit=1000");
+      state.allRuns = all;
+      populateFilterOptions();
+      populateCompareOptions();
+      await applyFilters();
+    } catch (error) {
+      $("#runs-status").textContent = `加载失败：${error.message}`;
+    }
+  }
+
+  // ------------------------------------------------------------------ Run 详情
+  function kpisFromRun(run) {
+    const summary = run.summary || {};
+    const ttft = summary.ttft_ms || {};
+    const itl = summary.itl_ms || {};
+    const tpot = summary.tpot_ms || {};
+    const e2el = summary.e2el_ms || {};
+    const goodput = summary.goodput;
+    return [
+      kpiTile("请求", `${summary.ok ?? 0} / ${summary.failed ?? 0}`, "", "ok / 失败"),
+      kpiTile("TTFT p50", fmtNum(ttft.p50), "ms", `p99 ${fmtNum(ttft.p99)} ms`),
+      kpiTile("ITL p50", fmtNum(itl.p50), "ms", `p99 ${fmtNum(itl.p99)} ms`),
+      kpiTile("TPOT p50", fmtNum(tpot.p50), "ms", `p99 ${fmtNum(tpot.p99)} ms`),
+      kpiTile("E2EL p50", fmtNum(e2el.p50), "ms", `p99 ${fmtNum(e2el.p99)} ms`),
+      kpiTile("输出吞吐", fmtNum(summary.output_throughput_tok_s), "tok/s", `总吞吐 ${fmtNum(summary.total_throughput_tok_s)} tok/s`),
+      kpiTile("稳态吞吐", fmtNum(summary.steady_state_output_throughput_tok_s), "tok/s", "满 batch 窗口"),
+      kpiTile("请求吞吐", fmtNum(summary.request_throughput_rps, 2), "req/s", `wall ${fmtNum(summary.wall_time_s, 2)} s`),
+      kpiTile("峰值显存", fmtNum(summary.peak_memory_gb, 2), "GB", "summary.peak_memory_gb"),
+      kpiTile(
+        "Goodput 达成率",
+        goodput && isNum(goodput.slo_attainment) ? fmtPct(goodput.slo_attainment) : "—",
+        "",
+        goodput ? `good ${goodput.good_requests ?? "—"} 条` : "未设置 SLO"
+      ),
+    ];
+  }
+
+  function statsPoints(stats, key, transform) {
+    return (stats || [])
+      .map((item) => ({
+        x: item.t_s,
+        y: typeof item[key] === "number" ? (transform ? transform(item[key]) : item[key]) : null,
+      }))
+      .filter((point) => isNum(point.x) && isNum(point.y));
+  }
+
+  function memoryPoints(stats) {
+    return (stats || [])
+      .map((item) => {
+        let gb = null;
+        if (isNum(item.gpu_memory_reserved_bytes) && item.gpu_memory_reserved_bytes > 0) {
+          gb = item.gpu_memory_reserved_bytes / 1024 ** 3;
+        } else if (isNum(item.gpu_memory_allocated_bytes) && item.gpu_memory_allocated_bytes > 0) {
+          gb = item.gpu_memory_allocated_bytes / 1024 ** 3;
+        } else if (isNum(item.gpu_mem_used_mb) && item.gpu_mem_used_mb > 0) {
+          gb = item.gpu_mem_used_mb / 1024;
+        }
+        return { x: item.t_s, y: gb };
+      })
+      .filter((point) => isNum(point.x) && isNum(point.y));
+  }
+
+  function chartCard(title, subtitle, bodyNode) {
+    return el("div", { className: "card" }, [
+      el("h2", { text: title }),
+      subtitle ? el("div", { className: "card-sub", text: subtitle }) : null,
+      bodyNode,
+    ]);
+  }
+
+  function renderDetailCharts(run) {
+    const container = $("#detail-charts");
+    clear(container);
+    const summary = run.summary || {};
+    const ttft = summary.ttft_ms || {};
+    const itl = summary.itl_ms || {};
+    const tpot = summary.tpot_ms || {};
+    const e2el = summary.e2el_ms || {};
+
+    const latencyChart = createGroupedBarChart({
+      categories: ["TTFT", "ITL", "TPOT", "E2EL"],
+      series: [
+        {
+          name: "p50",
+          color: SERIES_COLORS[0],
+          values: [ttft.p50, itl.p50, tpot.p50, e2el.p50].map((v) => (isNum(v) ? v : null)),
+        },
+        {
+          name: "p90",
+          color: SERIES_COLORS[1],
+          values: [ttft.p90, itl.p90, tpot.p90, e2el.p90].map((v) => (isNum(v) ? v : null)),
+        },
+        {
+          name: "p99",
+          color: SERIES_COLORS[2],
+          values: [ttft.p99, itl.p99, tpot.p99, e2el.p99].map((v) => (isNum(v) ? v : null)),
+        },
+      ],
+      unit: "ms",
+      valueDigits: 1,
+      title: "延迟分位",
+    });
+    container.appendChild(chartCard("延迟分位", "TTFT / ITL / TPOT / E2EL 的 p50 / p90 / p99 (ms)", latencyChart));
+
+    const stats = run.server_stats || [];
+    if (stats.length > 0) {
+      const queueSeries = [
+        { name: "running", color: SERIES_COLORS[0], points: statsPoints(stats, "num_running_reqs") },
+        { name: "waiting", color: SERIES_COLORS[1], points: statsPoints(stats, "num_waiting_reqs") },
+      ];
+      container.appendChild(
+        chartCard(
+          "请求队列",
+          "压测期间运行中 / 等待中请求数",
+          createLineChart({ series: queueSeries, unit: "req", valueDigits: 0, title: "请求队列" })
+        )
+      );
+
+      const kvSeries = [
+        { name: "已用页", color: SERIES_COLORS[0], points: statsPoints(stats, "kv_used_pages") },
+        { name: "缓存页", color: SERIES_COLORS[1], points: statsPoints(stats, "kv_cache_pages") },
+      ];
+      container.appendChild(
+        chartCard(
+          "KV 页使用",
+          "服务端 /stats 快照：已用页 / 前缀缓存页",
+          createLineChart({ series: kvSeries, unit: "页", valueDigits: 0, title: "KV 页使用" })
+        )
+      );
+
+      const memPoints = memoryPoints(stats);
+      if (memPoints.length) {
+        container.appendChild(
+          chartCard(
+            "显存",
+            "服务端显存 / 外部 GPU 已用显存",
+            createLineChart({
+              series: [{ name: "显存", color: SERIES_COLORS[0], points: memPoints }],
+              unit: "GB",
+              valueDigits: 2,
+              title: "显存",
+            })
+          )
+        );
+      }
+
+      const hitPoints = statsPoints(stats, "prefix_cache_hit_rate", (value) => value * 100);
+      if (hitPoints.some((point) => point.y > 0)) {
+        container.appendChild(
+          chartCard(
+            "前缀缓存命中率",
+            "累计命中 token / 累计 prompt token",
+            createLineChart({
+              series: [{ name: "命中率", color: SERIES_COLORS[0], points: hitPoints }],
+              unit: "%",
+              valueDigits: 1,
+              title: "前缀缓存命中率",
+            })
+          )
+        );
+      }
+    } else {
+      container.appendChild(chartCard("服务端时序", "该 run 未采集 server_stats（离线或未开启采样）", emptyState("无服务端时序数据")));
+    }
+
+    const requests = run.requests || [];
+    const okPoints = [];
+    const failedPoints = [];
+    requests.forEach((record) => {
+      if (!isNum(record.input_tokens) || !isNum(record.ttft_ms)) return;
+      const entry = { x: record.input_tokens, y: record.ttft_ms, record };
+      if (record.ok === false) failedPoints.push(entry);
+      else okPoints.push(entry);
+    });
+    const scatterSeries = [{ name: "成功", color: SERIES_COLORS[0], points: okPoints }];
+    if (failedPoints.length) {
+      scatterSeries.push({ name: "失败", color: STATUS_CRITICAL, points: failedPoints });
+    }
+    const scatterChart = createScatterChart({
+      series: scatterSeries,
+      xLabel: "输入 tokens",
+      yLabel: "TTFT (ms)",
+      title: "请求散点",
+    });
+    container.appendChild(
+      chartCard("请求散点", "输入 token 数 vs TTFT (ms)，每点一个请求", scatterChart)
+    );
+  }
+
+  function renderDetailSections(run) {
+    const container = $("#detail-sections");
+    clear(container);
+    const configCard = el("div", { className: "card" }, [
+      el("h2", { text: "配置快照" }),
+      el("pre", { className: "json-block", text: JSON.stringify(run.config || {}, null, 2) }),
+    ]);
+    container.appendChild(configCard);
+    if (run.correctness) {
+      container.appendChild(
+        el("div", { className: "card" }, [
+          el("h2", { text: "正确性" }),
+          el("pre", { className: "json-block", text: JSON.stringify(run.correctness, null, 2) }),
+        ])
+      );
+    }
+    const requests = run.requests || [];
+    if (!requests.length) {
+      container.appendChild(
+        el("div", { className: "card" }, [el("h2", { text: "请求明细" }), emptyState("无请求记录")])
+      );
+      return;
+    }
+    const shown = requests.slice(0, 300);
+    const thead = el(
+      "thead",
+      {},
+      el("tr", {}, [
+        "请求 #",
+        "状态",
+        "输入 tokens",
+        "输出 tokens",
+        "TTFT (ms)",
+        "ITL p50 (ms)",
+        "E2EL (ms)",
+        "finish_reason",
+        "错误",
+      ].map((column) => el("th", { text: column })))
+    );
+    const tbody = el(
+      "tbody",
+      {},
+      shown.map((record) =>
+        el("tr", {}, [
+          el("td", { text: record.index }),
+          el("td", {}, renderStatusBadge(record.ok)),
+          el("td", { text: formatCellInt(record.input_tokens) }),
+          el("td", { text: formatCellInt(record.output_tokens) }),
+          el("td", { text: isNum(record.ttft_ms) ? record.ttft_ms.toFixed(1) : "—" }),
+          el("td", {
+            text: isNum(median(record.itl_ms)) ? median(record.itl_ms).toFixed(1) : "—",
+          }),
+          el("td", { text: isNum(record.latency_ms) ? record.latency_ms.toFixed(1) : "—" }),
+          el("td", { text: record.finish_reason || "—" }),
+          el("td", { className: "scroll-cell", text: record.error || "" }),
+        ])
+      )
+    );
+    const table = el("div", { className: "table-wrap" }, [
+      el("table", { className: "data-table" }, [thead, tbody]),
+    ]);
+    const note =
+      requests.length > shown.length
+        ? `仅显示前 ${shown.length} 条，共 ${requests.length} 条`
+        : `共 ${requests.length} 条请求`;
+    container.appendChild(
+      el("div", { className: "card" }, [
+        el("h2", { text: "请求明细" }),
+        el("div", { className: "card-sub", text: note }),
+        table,
+      ])
+    );
+  }
+
+  function formatCellInt(value) {
+    return isNum(value) ? String(Math.round(value)) : "—";
+  }
+
+  async function openDetail(runId) {
+    state.currentRunId = runId;
+    showView("detail");
+    const title = $("#detail-title");
+    title.textContent = runId;
+    clear($("#detail-meta"));
+    clear($("#detail-tags"));
+    clear($("#detail-kpis"));
+    clear($("#detail-charts"));
+    clear($("#detail-sections"));
+    $("#detail-notes").textContent = "加载中…";
+    try {
+      const run = await api("/api/runs/" + encodeURIComponent(runId));
+      const meta = run.meta || {};
+      title.textContent = meta.run_id || runId;
+      $("#detail-meta").textContent = [
+        meta.created_at,
+        meta.mode,
+        meta.model,
+        meta.label,
+        meta.git_commit ? `commit ${meta.git_commit}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      clear($("#detail-tags"));
+      if (meta.tags && meta.tags.length) $("#detail-tags").appendChild(tagsNode(meta.tags));
+      const notes = $("#detail-notes");
+      notes.textContent = meta.notes ? `备注：${meta.notes}` : "";
+      clear($("#detail-kpis"));
+      kpisFromRun(run).forEach((tile) => $("#detail-kpis").appendChild(tile));
+      renderDetailCharts(run);
+      renderDetailSections(run);
+    } catch (error) {
+      $("#detail-notes").textContent = `加载失败：${error.message}`;
+    }
+  }
+
+  // ------------------------------------------------------------------ Compare
+  function populateCompareOptions() {
+    const options = state.allRuns.map((run) => ({
+      value: run.run_id,
+      label: `${run.created_at} · ${run.mode} · ${run.label} · ${run.run_id}`,
+    }));
+    const baseSelect = $("#compare-baseline");
+    const candSelect = $("#compare-candidate");
+    const prevBase = baseSelect.value;
+    const prevCand = candSelect.value;
+    setSelectOptions(baseSelect, options, true);
+    setSelectOptions(candSelect, options, true);
+    if (!prevBase && options.length) {
+      baseSelect.value = options[Math.min(1, options.length - 1)].value;
+    }
+    if (!prevCand && options.length) {
+      candSelect.value = options[0].value;
+    }
+    if (options.length >= 2 && baseSelect.value === candSelect.value) {
+      const other = options.find((option) => option.value !== baseSelect.value);
+      if (other) candSelect.value = other.value;
+    }
+  }
+
+  function compareMetricValue(metric, value) {
+    if (!isNum(value)) return "—";
+    if (metric.name === "failed") return fmtInt(value);
+    if (metric.name === "peak_memory_gb") return value.toFixed(2) + " GB";
+    if (metric.name.endsWith("_ms")) return value.toFixed(2) + " ms";
+    if (metric.name.endsWith("_tok_s")) return value.toFixed(2) + " tok/s";
+    if (metric.name.endsWith("_rps")) return value.toFixed(2) + " req/s";
+    return value.toFixed(2);
+  }
+
+  function prettyLabel(metricName) {
+    const map = {
+      ttft_p50_ms: "TTFT p50",
+      ttft_p99_ms: "TTFT p99",
+      itl_p50_ms: "ITL p50",
+      itl_p99_ms: "ITL p99",
+      tpot_p50_ms: "TPOT p50",
+      e2el_p50_ms: "E2EL p50",
+      e2el_p99_ms: "E2EL p99",
+      output_throughput_tok_s: "输出吞吐",
+      total_throughput_tok_s: "总吞吐",
+      request_throughput_rps: "请求吞吐",
+      steady_state_output_throughput_tok_s: "稳态输出吞吐",
+      goodput_request_goodput_rps: "Goodput req/s",
+      failed: "失败请求数",
+      peak_memory_gb: "峰值显存",
+    };
+    return map[metricName] || metricName;
+  }
+
+  function metricRowsChart(metrics, filterFn, labels, unit) {
+    const selected = metrics.filter(filterFn);
+    if (!selected.length) return null;
+    const categories = selected.map((metric) => labels[metric.name] || prettyLabel(metric.name));
+    const baselineValues = selected.map((metric) => (isNum(metric.baseline) ? metric.baseline : null));
+    const candidateValues = selected.map((metric) => (isNum(metric.candidate) ? metric.candidate : null));
+    if (!baselineValues.some(isNum) && !candidateValues.some(isNum)) return null;
+    return createGroupedBarChart({
+      categories,
+      series: [
+        { name: "baseline", color: SERIES_COLORS[0], values: baselineValues },
+        { name: "candidate", color: SERIES_COLORS[1], values: candidateValues },
+      ],
+      unit: unit || "",
+      valueDigits: 2,
+      title: "compare",
+    });
+  }
+
+  function renderCompare(data) {
+    const container = $("#compare-result");
+    clear(container);
+    const passed = Boolean(data.passed);
+    const verdict = el("div", { className: "verdict " + (passed ? "pass" : "fail") }, [
+      el("span", {
+        className: "verdict-status",
+        text: passed ? "✓ PASS" : "✕ FAIL",
+      }),
+      el("span", {
+        text: `${data.candidate_run_id} vs ${data.baseline_run_id}`,
+      }),
+    ]);
+    if (!data.compatible) {
+      verdict.appendChild(badge("不兼容", "critical"));
+    }
+    (data.regressions || []).forEach((name) => {
+      verdict.appendChild(badge(`▲ 回归: ${prettyLabel(name)}`, "critical"));
+    });
+    container.appendChild(verdict);
+
+    if (data.incompatibilities && data.incompatibilities.length) {
+      container.appendChild(
+        el("div", { className: "error-box", text: "不兼容原因：" + data.incompatibilities.join("；") })
+      );
+    }
+
+    const metaLine = el("div", { className: "muted status-line", text: [
+      data.baseline_meta ? `baseline ${data.baseline_meta.created_at} · ${data.baseline_meta.model}` : "",
+      data.candidate_meta ? `candidate ${data.candidate_meta.created_at} · ${data.candidate_meta.model}` : "",
+      `阈值：延迟 ${(data.thresholds?.latency_pct ?? 0) * 100}% / 吞吐 ${(data.thresholds?.throughput_pct ?? 0) * 100}%`,
+    ].filter(Boolean).join(" · ") });
+    container.appendChild(metaLine);
+
+    const metrics = data.metrics || [];
+    const latencyLabels = {
+      ttft_p50_ms: "TTFT p50",
+      ttft_p99_ms: "TTFT p99",
+      itl_p50_ms: "ITL p50",
+      itl_p99_ms: "ITL p99",
+      tpot_p50_ms: "TPOT p50",
+      e2el_p50_ms: "E2EL p50",
+      e2el_p99_ms: "E2EL p99",
+    };
+    const throughputLabels = {
+      output_throughput_tok_s: "输出吞吐",
+      total_throughput_tok_s: "总吞吐",
+      steady_state_output_throughput_tok_s: "稳态输出吞吐",
+    };
+    const latencyChart = metricRowsChart(
+      metrics,
+      (metric) => metric.name.endsWith("_ms"),
+      latencyLabels,
+      "ms"
+    );
+    const throughputChart = metricRowsChart(
+      metrics,
+      (metric) => Object.prototype.hasOwnProperty.call(throughputLabels, metric.name),
+      throughputLabels,
+      "tok/s"
+    );
+    if (latencyChart || throughputChart) {
+      const grid = el("div", { className: "compare-grid" });
+      if (latencyChart) {
+        grid.appendChild(chartCard("延迟对比 (ms)", "baseline vs candidate", latencyChart));
+      }
+      if (throughputChart) {
+        grid.appendChild(chartCard("吞吐对比 (tok/s)", "baseline vs candidate", throughputChart));
+      }
+      container.appendChild(grid);
+    }
+
+    const tableHead = el(
+      "thead",
+      {},
+      el("tr", {}, ["指标", "Baseline", "Candidate", "Delta", "Delta %", "状态"].map((column) =>
+        el("th", { text: column })
+      ))
+    );
+    const tableBody = el(
+      "tbody",
+      {},
+      metrics.map((metric) => {
+        let statusNode;
+        if (metric.kind === "info") statusNode = badge("信息", "info");
+        else if (metric.regressed) statusNode = badge("▲ 回归", "critical");
+        else statusNode = badge("✓ 正常", "good");
+        return el("tr", {}, [
+          el("td", { text: prettyLabel(metric.name) }),
+          el("td", { text: compareMetricValue(metric, metric.baseline) }),
+          el("td", { text: compareMetricValue(metric, metric.candidate) }),
+          el("td", { text: compareMetricValue(metric, metric.delta) }),
+          el("td", { text: fmtDeltaPct(metric.delta_pct) }),
+          el("td", {}, statusNode),
+        ]);
+      })
+    );
+    container.appendChild(
+      el("div", { className: "card" }, [
+        el("h2", { text: "指标对比" }),
+        el("div", { className: "table-wrap" }, [
+          el("table", { className: "data-table" }, [tableHead, tableBody]),
+        ]),
+      ])
+    );
+
+    const diffKeys = Object.keys(data.config_diff || {}).sort();
+    if (diffKeys.length) {
+      const diffHead = el(
+        "thead",
+        {},
+        el("tr", {}, ["配置项", "Baseline", "Candidate"].map((c) => el("th", { text: c })))
+      );
+      const diffBody = el(
+        "tbody",
+        {},
+        diffKeys.map((key) =>
+          el("tr", {}, [
+            el("td", { text: key }),
+            el("td", {
+              text: JSON.stringify(data.config_diff[key].baseline),
+              className: "scroll-cell",
+            }),
+            el("td", {
+              text: JSON.stringify(data.config_diff[key].candidate),
+              className: "scroll-cell",
+            }),
+          ])
+        )
+      );
+      container.appendChild(
+        el("div", { className: "card", style: { marginTop: "14px" } }, [
+          el("h2", { text: "配置差异" }),
+          el("div", { className: "table-wrap" }, [
+            el("table", { className: "data-table" }, [diffHead, diffBody]),
+          ]),
+        ])
+      );
+    }
+
+    if (data.baseline_correctness || data.candidate_correctness) {
+      container.appendChild(
+        el("div", { className: "compare-grid", style: { marginTop: "14px" } }, [
+          el("div", { className: "card" }, [
+            el("h2", { text: "Baseline 正确性" }),
+            el("pre", {
+              className: "json-block",
+              text: JSON.stringify(data.baseline_correctness || null, null, 2),
+            }),
+          ]),
+          el("div", { className: "card" }, [
+            el("h2", { text: "Candidate 正确性" }),
+            el("pre", {
+              className: "json-block",
+              text: JSON.stringify(data.candidate_correctness || null, null, 2),
+            }),
+          ]),
+        ])
+      );
+    }
+  }
+
+  async function runCompare() {
+    const baseline = $("#compare-baseline").value;
+    const candidate = $("#compare-candidate").value;
+    const statusEl = $("#compare-status");
+    if (!baseline || !candidate) {
+      statusEl.textContent = "请选择 baseline 与 candidate";
+      return;
+    }
+    const latencyPct = Number($("#compare-latency").value || 10);
+    const throughputPct = Number($("#compare-throughput").value || 10);
+    statusEl.textContent = "对比中…";
+    try {
+      const params = new URLSearchParams({
+        baseline,
+        candidate,
+        latency_threshold: String(latencyPct / 100),
+        throughput_threshold: String(throughputPct / 100),
+      });
+      const data = await api("/api/compare?" + params.toString());
+      statusEl.textContent = data.passed ? "对比完成：PASS" : "对比完成：FAIL";
+      renderCompare(data);
+    } catch (error) {
+      statusEl.textContent = `对比失败：${error.message}`;
+      clear($("#compare-result"));
+      $("#compare-result").appendChild(
+        el("div", { className: "error-box", text: String(error.message) })
+      );
+    }
+  }
+
+  // ------------------------------------------------------------------ 视图与主题
+  function showView(view) {
+    const views = { runs: $("#view-runs"), detail: $("#view-detail"), compare: $("#view-compare") };
+    Object.entries(views).forEach(([name, node]) => {
+      node.classList.toggle("hidden", name !== view);
+    });
+    $("#tab-runs").classList.toggle("active", view === "runs" || view === "detail");
+    $("#tab-compare").classList.toggle("active", view === "compare");
+    if (view === "compare") populateCompareOptions();
+  }
+
+  function currentTheme() {
+    const explicit = document.documentElement.dataset.theme;
+    if (explicit === "dark" || explicit === "light") return explicit;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+      ? "dark"
+      : "light";
+  }
+
+  function updateThemeButton() {
+    const button = $("#theme-toggle");
+    button.textContent = currentTheme() === "dark" ? "浅色" : "深色";
+    button.title = currentTheme() === "dark" ? "切换到浅色主题" : "切换到深色主题";
+  }
+
+  function initTheme() {
+    const saved = window.localStorage ? window.localStorage.getItem("bench-console-theme") : null;
+    if (saved === "dark" || saved === "light") {
+      document.documentElement.dataset.theme = saved;
+    }
+    updateThemeButton();
+  }
+
+  function toggleTheme() {
+    const next = currentTheme() === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try {
+      window.localStorage.setItem("bench-console-theme", next);
+    } catch (_err) {
+      // ignore storage errors
+    }
+    updateThemeButton();
+  }
+
+  function bindEvents() {
+    $("#tab-runs").addEventListener("click", () => showView("runs"));
+    $("#tab-compare").addEventListener("click", () => showView("compare"));
+    $("#back-to-runs").addEventListener("click", () => showView("runs"));
+    $("#refresh-btn").addEventListener("click", refreshAll);
+    $("#apply-filters").addEventListener("click", applyFilters);
+    $("#clear-filters").addEventListener("click", () => {
+      $("#filter-model").value = "";
+      $("#filter-label").value = "";
+      $("#filter-mode").value = "";
+      $("#filter-tag").value = "";
+      $("#filter-commit").value = "";
+      applyFilters();
+    });
+    ["filter-model", "filter-label", "filter-mode"].forEach((id) => {
+      $("#" + id).addEventListener("change", applyFilters);
+    });
+    ["filter-tag", "filter-commit"].forEach((id) => {
+      $("#" + id).addEventListener("keydown", (event) => {
+        if (event.key === "Enter") applyFilters();
+      });
+    });
+    $("#compare-run").addEventListener("click", runCompare);
+    $("#theme-toggle").addEventListener("click", toggleTheme);
+  }
+
+  function init() {
+    initTheme();
+    bindEvents();
+    showView("runs");
+    refreshAll();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
+})();

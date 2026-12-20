@@ -18,6 +18,7 @@
 | Bench 闭环 P1 | 数据协议 + 结构化落盘 + 异步客户端（CPU 测试完成） | `tools/benchkit/` + `scripts/bench_serving.py --record` |
 | Bench 闭环 P2 | 服务端 `/stats` + `/metrics`、真实 usage、压测采样（CPU 测试完成） | `python/minisgl/metrics/` + `tools/benchkit/sampler.py` |
 | Bench 闭环 P3 | 统一 runner / profile 矩阵 / 基线与回归 / 离线适配 / 稳态吞吐（CPU 测试完成） | `tools/benchkit/{profiles,server_ctl,runner,compare,offline}.py` |
+| Bench 闭环 P4 | Web 控制台 MVP：Runs / Detail / Compare（CPU 测试完成） | `console/server.py` + `console/static/` |
 
 ## 环境要求
 
@@ -324,7 +325,7 @@ python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 128 \
     --attn auto --cache-type radix --max-running-requests 50 --port 1919
 ```
 
-## Bench 闭环（P1–P3）
+## Bench 闭环（P1–P4）
 
 方案文档：[docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 提供压测结果的数据协议、异步流式客户端与结构化落盘：
 
@@ -351,6 +352,11 @@ P3 统一闭环：
 - `tools/benchkit/offline.py`：离线引擎基准适配（直接驱动 `LLM.scheduler`，精确 raw token 长度，同一 `RunRecord` schema）；
 - `tools/benchkit/compare.py`：延迟/吞吐/失败回归阈值、兼容性校验、`latest` 基线匹配与独立对比 CLI；
 - `tools/benchkit/aggregate.py`：steady-state 解码吞吐与 goodput 写入 summary 与 SQLite（旧库自动补列）。
+
+P4 Web 控制台：
+
+- `console/server.py`：只读 FastAPI 后端（`/api/health`、`/api/runs`、`/api/runs/{run_id}`、`/api/compare`）与静态前端服务，默认绑定 `127.0.0.1:8000`；
+- `console/static/`：原生 JS + SVG 单页（Runs 列表过滤 / Run 详情 KPI 与图表 / Compare 对比视图），零外部依赖、浅色与深色主题。
 
 ```bash
 uv pip install -e ".[dev]" --torch-backend=cu128   # 已包含 aiohttp
@@ -380,7 +386,7 @@ pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
        tests/test_server_stats.py tests/test_bench_profiles.py \
        tests/test_bench_datasets.py tests/test_bench_server_ctl.py \
        tests/test_bench_compare.py tests/test_bench_offline.py \
-       tests/test_bench_runner.py -q
+       tests/test_bench_runner.py tests/test_console_api.py -q
 ```
 
 ## 采样语义（后续所有阶段复用）
@@ -468,6 +474,10 @@ tests/
   test_bench_compare.py  # P3 基线对比与回归退出码（CPU）
   test_bench_offline.py  # P3 离线引擎基准适配（CPU 小模型）
   test_bench_runner.py   # P3 统一 runner 端到端（CPU 假服务/子进程）
+  test_console_api.py    # P4 控制台 API / 静态资源 / 前端 DOM 与语法（CPU）
+console/
+  server.py              # P4 只读 FastAPI 后端
+  static/                # P4 单页前端（index.html / app.js / styles.css）
   fake_openai_server.py  # 测试用假 OpenAI 兼容服务
   test_model_dir.py      # 模型下载目录解析（CPU）
   test_memory.py         # 显存统计绑定设备（CPU）

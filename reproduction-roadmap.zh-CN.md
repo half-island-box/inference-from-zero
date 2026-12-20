@@ -1928,10 +1928,10 @@ core.py
 
 ---
 
-## 附录 A：Bench 闭环（P1–P3，阶段外扩展）
+## 附录 A：Bench 闭环（P1–P4，阶段外扩展）
 
-方案文档见 [docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 做数据协议、异步流式客户端、汇总指标与结构化落盘；P2 做服务端统计埋点、`/stats` + `/metrics`、真实 usage 与压测期间采样；P3 做统一 runner（profile/矩阵/服务启停/落库/基线对比/离线适配）与稳态吞吐。三者均可在 CPU 上测试。
-模块职责、压测时序、数据模型与存储 schema 详见方案文档 §6「P1 已实现架构」，服务端观测面详见 §7「P2 已实现架构」，统一 runner 与对比详见 §8「P3 已实现架构」。
+方案文档见 [docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 做数据协议、异步流式客户端、汇总指标与结构化落盘；P2 做服务端统计埋点、`/stats` + `/metrics`、真实 usage 与压测期间采样；P3 做统一 runner（profile/矩阵/服务启停/落库/基线对比/离线适配）与稳态吞吐；P4 做只读 Web 控制台（Runs / Detail / Compare）。四者均可在 CPU 上测试。
+模块职责、压测时序、数据模型与存储 schema 详见方案文档 §6「P1 已实现架构」，服务端观测面详见 §7「P2 已实现架构」，统一 runner 与对比详见 §8「P3 已实现架构」，控制台详见 §9「P4 已实现架构」。
 
 ```mermaid
 flowchart LR
@@ -2049,4 +2049,35 @@ python -m tools.benchkit.runner --profile offline --mode offline \
 # 独立对比
 python -m tools.benchkit.compare --bench-dir out/bench \
     --baseline latest --candidate <run_id>
+```
+
+### P4：Web 控制台 MVP（只读）
+
+```mermaid
+flowchart LR
+    DB["out/bench<br/>runs.sqlite3 + runs/&lt;run_id&gt;/"] --> BE["ConsoleBackend"]
+    BE --> A1["GET /api/health"]
+    BE --> A2["GET /api/runs?filters"]
+    BE --> A3["GET /api/runs/{run_id}"]
+    BE --> A4["GET /api/compare"]
+    A2 --> UI["console/static<br/>index.html + app.js + styles.css"]
+    A3 --> UI
+    A4 --> UI
+    UI --> V1["Runs 列表 / 过滤"]
+    UI --> V2["Detail：KPI + 延迟柱状 + 时序折线 + 请求散点 + 配置/明细"]
+    UI --> V3["Compare：PASS/FAIL + 回归 + 对比图 + 指标表 + 配置差异"]
+```
+
+- `console/server.py`：FastAPI 工厂 `create_app(bench_dir)`，只读路由 `/api/health`、`/api/runs`（model/label/mode/commit/tag/limit）、`/api/runs/{run_id}`、`/api/compare`（阈值参数），静态资源 `GET /`、`/static/*`；空目录不创建 DB；CLI `python -m console.server --bench-dir out/bench --port 8000`（默认 `127.0.0.1`）；
+- `console/static/`：原生 JS + SVG 图表，零外部依赖/无构建；统一浅色/深色 CSS 变量与验证过的色板；图表带 hover tooltip、可展开数据表和键盘可达的表格行；
+- 详情图表：延迟分位分组柱状、队列/KV/显存/缓存命中率折线、输入 tokens vs TTFT 散点；Compare 使用两个独立单位图表（ms / tok/s）并展示回归徽标。
+
+```bash
+# CPU 单测（API + 前端资源/DOM id/JS 语法）
+pytest tests/test_console_api.py -q
+
+# 生成示例数据并启动控制台；--append-log 兼容
+python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
+    --append-log --log-stage 6 --log-note "P4 console demo"
+python -m console.server --bench-dir out/bench --host 127.0.0.1 --port 8000
 ```
