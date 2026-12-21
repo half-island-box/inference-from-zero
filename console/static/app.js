@@ -1643,6 +1643,81 @@
     });
   }
 
+  function dimensionDiffCard(data) {
+    const diff = data.dimension_diff;
+    if (!diff) return null;
+    const rowsDef = [
+      ["模型", "model"],
+      ["Label", "label"],
+      ["Mode", "mode"],
+      ["来源", "source"],
+      ["类型", "artifact_kind"],
+    ];
+    const displayValue = (value) => (value === undefined || value === null || value === "" ? "—" : String(value));
+    let diffCount = 0;
+    const thead = el(
+      "thead",
+      {},
+      el("tr", {}, ["属性", "Baseline", "Candidate", "状态"].map((c) => el("th", { text: c })))
+    );
+    const tbody = el(
+      "tbody",
+      {},
+      rowsDef.map(([label, key]) => {
+        const item = diff[key] || {};
+        const same = item.same !== false;
+        if (!same) diffCount += 1;
+        return el("tr", {}, [
+          el("td", { text: label }),
+          el("td", { className: "scroll-cell", text: displayValue(item.baseline) }),
+          el("td", { className: "scroll-cell", text: displayValue(item.candidate) }),
+          el("td", {}, badge(same ? "✓ 一致" : "≠ 不同", same ? "good" : "critical")),
+        ]);
+      })
+    );
+    const children = [
+      el("h2", { text: `数据属性差异（${diffCount ? diffCount + " 项不同" : "全部一致"}）` }),
+    ];
+    if (diffCount) {
+      children.push(
+        el("div", {
+          className: "card-sub",
+          text: "上述属性不同时，指标口径或数据集可能不同，差距不一定代表性能变化",
+        })
+      );
+    }
+    children.push(
+      el("div", { className: "table-wrap" }, [
+        el("table", { className: "data-table" }, [thead, tbody]),
+      ])
+    );
+    const caps = data.capabilities || {};
+    const baseCaps = caps.baseline || {};
+    const candCaps = caps.candidate || {};
+    const baseTiming = baseCaps.timing || "full";
+    const candTiming = candCaps.timing || "full";
+    const derivedText = (capsItem) =>
+      capsItem.derived_metrics && capsItem.derived_metrics.length
+        ? capsItem.derived_metrics.join(", ")
+        : "无";
+    const baseDerived = derivedText(baseCaps);
+    const candDerived = derivedText(candCaps);
+    const notes = [];
+    if (baseTiming !== candTiming) notes.push(`timing baseline=${baseTiming} / candidate=${candTiming}`);
+    if (baseDerived !== candDerived) {
+      notes.push(`推导指标 baseline=${baseDerived} / candidate=${candDerived}`);
+    }
+    if (notes.length) {
+      children.push(
+        el("div", {
+          className: "notice",
+          text: `统计口径差异：${notes.join("；")}（会影响指标可比性）`,
+        })
+      );
+    }
+    return el("div", { className: "card", style: { marginBottom: "14px" } }, children);
+  }
+
   function correctnessCard(correctness) {
     if (!correctness || !correctness.comparable) return null;
     const passed =
@@ -1741,6 +1816,9 @@
       `阈值：延迟 ${(data.thresholds?.latency_pct ?? 0) * 100}% / 吞吐 ${(data.thresholds?.throughput_pct ?? 0) * 100}%`,
     ].filter(Boolean).join(" · ") });
     container.appendChild(metaLine);
+
+    const dimensionNode = dimensionDiffCard(data);
+    if (dimensionNode) container.appendChild(dimensionNode);
 
     const correctnessNode = correctnessCard(data.correctness);
     if (correctnessNode) container.appendChild(correctnessNode);

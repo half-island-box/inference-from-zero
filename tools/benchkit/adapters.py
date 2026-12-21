@@ -582,10 +582,26 @@ def compare_artifacts(
     cand_record = artifact_to_run_record(candidate, mode_override=mode_override)
     result: CompareResult = compare_runs(base_record, cand_record, thresholds)
     data = result.to_dict()
-    data["baseline_meta"] = baseline.get("meta")
-    data["candidate_meta"] = candidate.get("meta")
+    base_meta_data = baseline.get("meta") or {}
+    cand_meta_data = candidate.get("meta") or {}
+    data["baseline_meta"] = base_meta_data
+    data["candidate_meta"] = cand_meta_data
     data["baseline_correctness"] = baseline.get("correctness")
     data["candidate_correctness"] = candidate.get("correctness")
+
+    def _dim(base_value: Any, cand_value: Any) -> dict[str, Any]:
+        return {"baseline": base_value, "candidate": cand_value, "same": base_value == cand_value}
+
+    data["dimension_diff"] = {
+        "model": _dim(base_meta_data.get("model"), cand_meta_data.get("model")),
+        "label": _dim(base_meta_data.get("label"), cand_meta_data.get("label")),
+        "mode": _dim(base_meta_data.get("mode"), cand_meta_data.get("mode")),
+        "source": _dim(baseline.get("source"), candidate.get("source")),
+        "artifact_kind": _dim(
+            baseline.get("artifact_kind") or base_meta_data.get("mode"),
+            candidate.get("artifact_kind") or cand_meta_data.get("mode"),
+        ),
+    }
 
     base_cap = baseline.get("capabilities") or {"timing": "full", "correctness": False}
     cand_cap = candidate.get("capabilities") or {"timing": "full", "correctness": False}

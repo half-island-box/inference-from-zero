@@ -478,6 +478,19 @@ def test_legacy_artifacts_listed_filtered_detailed_and_compared(tmp_path: Path) 
     assert store_vs_legacy["compatible"] is True
     assert store_vs_legacy["timing_comparable"] is True
     assert store_vs_legacy["comparison_mode"] == "performance"
+    dimensions = store_vs_legacy["dimension_diff"]
+    assert dimensions["model"]["same"] is True
+    assert dimensions["source"] == {
+        "baseline": "bench_store",
+        "candidate": "legacy_json",
+        "same": False,
+    }
+    assert dimensions["artifact_kind"] == {
+        "baseline": "serving",
+        "candidate": "continuous",
+        "same": False,
+    }
+    assert dimensions["label"]["same"] is False
 
     store_vs_golden = client.get(
         "/api/compare",

@@ -259,6 +259,17 @@ def test_compare_cases_and_artifacts(tmp_path: Path) -> None:
 
     result = compare_artifacts(base, cand)
     assert result["compatible"] is True
+    dims = result["dimension_diff"]
+    assert set(dims) == {"model", "label", "mode", "source", "artifact_kind"}
+    assert dims["model"] == {
+        "baseline": "Qwen/Qwen3-0.6B",
+        "candidate": "Qwen/Qwen3-0.6B",
+        "same": True,
+    }
+    assert dims["label"] == {"baseline": "continuous", "candidate": "radix_ps4", "same": False}
+    assert dims["mode"]["same"] is True
+    assert dims["source"]["same"] is True
+    assert dims["artifact_kind"]["same"] is True
     assert result["timing_comparable"] is True
     assert result["comparison_mode"] == "performance+correctness"
     assert result["passed"] is False
@@ -266,6 +277,12 @@ def test_compare_cases_and_artifacts(tmp_path: Path) -> None:
     assert result["correctness"]["matched"] == 1
 
     correctness_only = compare_artifacts(golden, base)
+    assert correctness_only["dimension_diff"]["mode"] == {
+        "baseline": "golden",
+        "candidate": "continuous",
+        "same": False,
+    }
+    assert correctness_only["dimension_diff"]["artifact_kind"]["same"] is False
     assert correctness_only["timing_comparable"] is False
     assert correctness_only["comparison_mode"] == "correctness_only"
     assert correctness_only["regressions"] == []
