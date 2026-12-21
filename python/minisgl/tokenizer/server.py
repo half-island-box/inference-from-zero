@@ -86,6 +86,7 @@ def tokenize_worker(
                         finished=msg.finished,
                         prompt_tokens=msg.prompt_tokens,
                         completion_tokens=msg.completion_tokens,
+                        cached_tokens=msg.cached_tokens,
                     )
                     for msg, text in zip(detokenize_msgs, texts, strict=True)
                 ]

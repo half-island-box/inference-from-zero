@@ -2082,3 +2082,43 @@ python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
     --append-log --log-stage 6 --log-note "P4 console demo"
 python -m console.server --host 127.0.0.1 --port 8000
 ```
+
+---
+
+## 附录 B：Bench Schema v2（引擎维度与工作负载改造）
+
+详见 [docs/bench-engine-dimensions-plan.zh-CN.md](docs/bench-engine-dimensions-plan.zh-CN.md)。
+
+```mermaid
+flowchart TD
+    P["Profile(workload/engine)<br/>interactive / long_context /<br/>concurrency_sweep / prefix_cache / offline"] --> C["cases 矩阵<br/>experiment_id / case_id / sweep_axis"]
+    C --> R{"serving / offline"}
+    R -->|serving| A["/api/engine + /stats + sampler<br/>实际 attention / KV pool / 显存 headroom / cached tokens"]
+    R -->|offline| O["LLM 实际 Engine/Scheduler 值"]
+    A --> SPEC["WorkloadSpec + EngineSpec + EnvironmentSpec<br/>tools/benchkit/spec.py"]
+    O --> SPEC
+    SPEC --> REC["RunRecord schema_version=2<br/>extended MetricSummary / RequestRecord"]
+    REC --> DB["RunStore SQLite 维度列 + spec JSON"]
+    DB --> UI["Console：工作负载/引擎分组筛选<br/>Compare 组件差异 + 公平性/口径提示"]
+```
+
+落点：`tools/benchkit/{spec,schema,aggregate,store,profiles,runner,offline,client,sampler,adapters}.py`、`scripts/bench_serving.py`、`python/minisgl/{attention,metrics,scheduler,message,tokenizer,server}`、`console/{catalog,server}.py` + `console/static/*`。
+
+```bash
+# CPU 单测（含 v2 spec / 服务端观测 / runner / 控制台）
+pytest tests/test_bench_spec.py tests/test_bench_schema.py \
+       tests/test_bench_aggregate.py tests/test_bench_store.py \
+       tests/test_bench_client.py tests/test_bench_sampler.py \
+       tests/test_bench_profiles.py tests/test_bench_datasets.py \
+       tests/test_bench_server_ctl.py tests/test_bench_compare.py \
+       tests/test_bench_offline.py tests/test_bench_runner.py \
+       tests/test_bench_serving.py tests/test_metrics_stats.py \
+       tests/test_scheduler_stats.py tests/test_server_stats.py \
+       tests/test_console_adapters.py tests/test_console_api.py -q
+
+# GPU 主机：四个内置场景（均支持 --append-log）
+python -m tools.benchkit.runner --profile interactive --append-log --log-stage 6
+python -m tools.benchkit.runner --profile long_context --append-log --log-stage 6
+python -m tools.benchkit.runner --profile concurrency_sweep --append-log --log-stage 6
+python -m tools.benchkit.runner --profile prefix_cache --append-log --log-stage 6
+```

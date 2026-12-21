@@ -1,5 +1,7 @@
 # Bench 闭环与 Web 控制台实施方案
 
+> P4 之后的引擎维度 / 工作负载 / schema v2 改造见 [bench-engine-dimensions-plan.zh-CN.md](bench-engine-dimensions-plan.zh-CN.md)。
+
 参考官方 sglang 的 benchmark 设计（`python/sglang/benchmark/` 的 serving / goodput / stream_metrics 与
 服务端 `/metrics`），在本仓库搭建一个最小可用的 bench 闭环，并提供只读 Web 控制台查看历史与对比。
 

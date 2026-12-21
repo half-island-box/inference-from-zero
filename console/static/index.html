@@ -26,7 +26,28 @@
 
     <main id="app">
       <section id="view-runs" class="view">
-        <div id="runs-filters" class="filters">
+      <div id="filters-panel" class="filters-panel">
+        <div class="filters">
+          <label>
+            工作负载
+            <select id="filter-scenario"><option value="">全部</option></select>
+          </label>
+          <label>
+            Cache 状态
+            <select id="filter-cache-state"><option value="">全部</option></select>
+          </label>
+          <label>
+            并发
+            <select id="filter-concurrency"><option value="">全部</option></select>
+          </label>
+          <label>
+            输入长度
+            <select id="filter-input-len"><option value="">全部</option></select>
+          </label>
+          <label>
+            输出长度
+            <select id="filter-output-len"><option value="">全部</option></select>
+          </label>
           <label>
             模型
             <select id="filter-model"><option value="">全部</option></select>
@@ -37,23 +58,67 @@
           </label>
           <label>
             Mode
-            <select id="filter-mode">
-              <option value="">全部</option>
-              <option value="serving">serving</option>
-              <option value="offline">offline</option>
-            </select>
+            <select id="filter-mode"><option value="">全部</option></select>
           </label>
           <label>
             来源
-            <select id="filter-source">
-              <option value="">全部</option>
-              <option value="bench_store">bench_store</option>
-              <option value="legacy_json">legacy_json</option>
-            </select>
+            <select id="filter-source"><option value="">全部</option></select>
           </label>
           <label>
             类型
             <select id="filter-kind"><option value="">全部</option></select>
+          </label>
+          <label>
+            Experiment ID
+            <input id="filter-experiment" type="text" placeholder="exp-..." />
+          </label>
+          <button id="apply-filters" class="btn" type="button">筛选</button>
+          <button id="clear-filters" class="btn ghost" type="button">清空</button>
+        </div>
+        <div class="filters">
+          <label>
+            注意力后端
+            <select id="filter-attention-backend"><option value="">全部</option></select>
+          </label>
+          <label>
+            KV 管理
+            <select id="filter-kv-management"><option value="">全部</option></select>
+          </label>
+          <label>
+            调度模式
+            <select id="filter-scheduler-mode"><option value="">全部</option></select>
+          </label>
+          <label>
+            调度策略
+            <select id="filter-scheduler-policy"><option value="">全部</option></select>
+          </label>
+          <label>
+            并行
+            <select id="filter-parallelism-type"><option value="">全部</option></select>
+          </label>
+          <label>
+            模型量化
+            <select id="filter-model-quant"><option value="">全部</option></select>
+          </label>
+          <label>
+            KV 量化
+            <select id="filter-kv-quant"><option value="">全部</option></select>
+          </label>
+          <label>
+            CUDA Graph
+            <select id="filter-cuda-graph"><option value="">全部</option></select>
+          </label>
+          <label>
+            Page Size
+            <select id="filter-page-size"><option value="">全部</option></select>
+          </label>
+          <label>
+            Memory Ratio
+            <select id="filter-memory-ratio"><option value="">全部</option></select>
+          </label>
+          <label>
+            页数
+            <select id="filter-num-pages"><option value="">全部</option></select>
           </label>
           <label>
             Tag
@@ -63,9 +128,8 @@
             Commit
             <input id="filter-commit" type="text" placeholder="abc1234" />
           </label>
-          <button id="apply-filters" class="btn" type="button">筛选</button>
-          <button id="clear-filters" class="btn ghost" type="button">清空</button>
         </div>
+      </div>
         <div id="runs-status" class="muted status-line"></div>
         <div id="runs-table-wrap" class="table-wrap"></div>
       </section>
@@ -86,7 +150,28 @@
       </section>
 
       <section id="view-compare" class="view hidden">
-        <div id="compare-filters" class="filters">
+      <div id="compare-filters-panel" class="filters-panel">
+        <div class="filters">
+          <label>
+            工作负载
+            <select id="compare-filter-scenario"><option value="">全部</option></select>
+          </label>
+          <label>
+            Cache 状态
+            <select id="compare-filter-cache-state"><option value="">全部</option></select>
+          </label>
+          <label>
+            并发
+            <select id="compare-filter-concurrency"><option value="">全部</option></select>
+          </label>
+          <label>
+            输入长度
+            <select id="compare-filter-input-len"><option value="">全部</option></select>
+          </label>
+          <label>
+            输出长度
+            <select id="compare-filter-output-len"><option value="">全部</option></select>
+          </label>
           <label>
             模型
             <select id="compare-filter-model"><option value="">全部</option></select>
@@ -101,15 +186,63 @@
           </label>
           <label>
             来源
-            <select id="compare-filter-source">
-              <option value="">全部</option>
-              <option value="bench_store">bench_store</option>
-              <option value="legacy_json">legacy_json</option>
-            </select>
+            <select id="compare-filter-source"><option value="">全部</option></select>
           </label>
           <label>
             类型
             <select id="compare-filter-kind"><option value="">全部</option></select>
+          </label>
+          <label>
+            Experiment ID
+            <input id="compare-filter-experiment" type="text" placeholder="exp-..." />
+          </label>
+          <button id="compare-apply-filters" class="btn" type="button">筛选</button>
+          <button id="compare-clear-filters" class="btn ghost" type="button">清空</button>
+        </div>
+        <div class="filters">
+          <label>
+            注意力后端
+            <select id="compare-filter-attention-backend"><option value="">全部</option></select>
+          </label>
+          <label>
+            KV 管理
+            <select id="compare-filter-kv-management"><option value="">全部</option></select>
+          </label>
+          <label>
+            调度模式
+            <select id="compare-filter-scheduler-mode"><option value="">全部</option></select>
+          </label>
+          <label>
+            调度策略
+            <select id="compare-filter-scheduler-policy"><option value="">全部</option></select>
+          </label>
+          <label>
+            并行
+            <select id="compare-filter-parallelism-type"><option value="">全部</option></select>
+          </label>
+          <label>
+            模型量化
+            <select id="compare-filter-model-quant"><option value="">全部</option></select>
+          </label>
+          <label>
+            KV 量化
+            <select id="compare-filter-kv-quant"><option value="">全部</option></select>
+          </label>
+          <label>
+            CUDA Graph
+            <select id="compare-filter-cuda-graph"><option value="">全部</option></select>
+          </label>
+          <label>
+            Page Size
+            <select id="compare-filter-page-size"><option value="">全部</option></select>
+          </label>
+          <label>
+            Memory Ratio
+            <select id="compare-filter-memory-ratio"><option value="">全部</option></select>
+          </label>
+          <label>
+            页数
+            <select id="compare-filter-num-pages"><option value="">全部</option></select>
           </label>
           <label>
             Tag
@@ -119,9 +252,8 @@
             Commit
             <input id="compare-filter-commit" type="text" placeholder="abc1234" />
           </label>
-          <button id="compare-apply-filters" class="btn" type="button">筛选</button>
-          <button id="compare-clear-filters" class="btn ghost" type="button">清空</button>
         </div>
+      </div>
         <div id="compare-controls" class="filters">
           <label>
             Baseline

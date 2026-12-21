@@ -42,6 +42,7 @@ class RequestState:
     prefill_logits: torch.Tensor | None = None
     finished: bool = False
     finished_time: float | None = None
+    cached_tokens: int = 0
 
     @property
     def ttft_ms(self) -> float | None:

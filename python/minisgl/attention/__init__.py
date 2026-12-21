@@ -57,6 +57,25 @@ def _create_fa_backend(config: object | None) -> BaseAttnBackend:
     return FlashAttentionBackend(config)
 
 
+def describe_attention_backend(backend: BaseAttnBackend) -> dict[str, str]:
+    """把实际 backend 实例归类为 torch / fi / fa / hybrid。"""
+    if isinstance(backend, HybridBackend):
+        pre = describe_attention_backend(backend.prefill_backend)
+        dec = describe_attention_backend(backend.decode_backend)
+        return {
+            "backend": "hybrid",
+            "prefill_backend": pre["prefill_backend"],
+            "decode_backend": dec["decode_backend"],
+        }
+    name_map = {
+        "TorchAttnBackend": "torch",
+        "FlashInferBackend": "fi",
+        "FlashAttentionBackend": "fa",
+    }
+    name = name_map.get(type(backend).__name__, "unknown")
+    return {"backend": name, "prefill_backend": name, "decode_backend": name}
+
+
 def supported_attention_backends() -> list[str]:
     return list(SUPPORTED_ATTENTION_BACKENDS)
 

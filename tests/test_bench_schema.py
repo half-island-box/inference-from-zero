@@ -102,3 +102,49 @@ def test_format_utc() -> None:
     assert format_utc(dt) == "2026-12-20T20:00:00Z"
     shifted = datetime(2026, 12, 21, 4, 0, 0, tzinfo=timezone(timedelta(hours=8)))
     assert format_utc(shifted) == "2026-12-20T20:00:00Z"
+
+
+def test_schema_v2_spec_fields_roundtrip() -> None:
+    record = RunRecord(
+        meta=RunMeta(
+            run_id="run-v2",
+            created_at="2026-12-21T00:00:00Z",
+            label="interactive",
+            mode="serving",
+            model="Qwen/Qwen3-0.6B",
+            source="bench_store",
+            source_path=None,
+        ),
+        experiment_id="exp-1",
+        case_id="c1-in1024-out256",
+        workload={
+            "scenario": "interactive",
+            "num_requests": 2,
+            "concurrency": 1,
+            "input_len": 1024,
+            "output_len": 256,
+        },
+        engine={"model": {"id": "Qwen/Qwen3-0.6B"}},
+        environment={"gpu_model": "RTX 3090", "gpu_count": 1},
+        requests=[
+            RequestRecord(
+                index=0,
+                ok=True,
+                cached_tokens=64,
+                cache_phase="warm",
+            )
+        ],
+    )
+    restored = RunRecord.from_json(record.to_json())
+    assert restored.experiment_id == "exp-1"
+    assert restored.case_id == "c1-in1024-out256"
+    assert restored.workload["scenario"] == "interactive"
+    assert restored.engine["model"]["id"] == "Qwen/Qwen3-0.6B"
+    assert restored.environment["gpu_count"] == 1
+    assert restored.requests[0].cached_tokens == 64
+    assert restored.requests[0].cache_phase == "warm"
+
+    legacy = record.to_dict()
+    legacy["schema_version"] = 1
+    with pytest.raises(ValueError, match="schema_version"):
+        RunRecord.from_dict(legacy)

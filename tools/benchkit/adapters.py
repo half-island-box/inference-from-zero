@@ -18,6 +18,7 @@ from tools.benchkit.schema import (
     RunRecord,
     format_utc,
 )
+from tools.benchkit.spec import EngineSpec
 
 _OK_STOP_REASONS = {"length", "eos", "stop", "max_tokens"}
 
@@ -151,6 +152,134 @@ def _logits_meta(
     return info, None
 
 
+def _legacy_engine_spec(
+    meta_raw: Mapping[str, Any], *, label: str, kind: str, model: str
+) -> dict[str, Any]:
+    page_size = meta_raw.get("page_size")
+    num_pages = meta_raw.get("num_pages")
+    token_capacity = (
+        int(num_pages) * int(page_size)
+        if isinstance(num_pages, int) and isinstance(page_size, int)
+        else None
+    )
+    cache_type = meta_raw.get("cache_type")
+    if isinstance(cache_type, str) and cache_type in ("naive", "radix"):
+        prefix_type = cache_type
+    elif "radix" in label:
+        prefix_type = "radix"
+    elif kind == "paged":
+        prefix_type = "naive"
+    else:
+        prefix_type = "unknown"
+    if prefix_type == "radix":
+        management = "radix"
+    elif prefix_type == "naive":
+        management = "paged"
+    else:
+        management = "unknown"
+    backend = meta_raw.get("attn_backend")
+    if not isinstance(backend, str) or not backend:
+        backend = "unknown"
+    if "," in backend:
+        pre, dec = [part.strip() for part in backend.split(",", 1)]
+        backend_name = "hybrid" if pre != dec else pre
+    else:
+        pre = dec = backend
+        backend_name = backend
+    policy = meta_raw.get("sched_policy")
+    if not isinstance(policy, str) or not policy:
+        policy = "unknown"
+    max_running = meta_raw.get("max_running_req", meta_raw.get("max_running_requests"))
+    max_extend = meta_raw.get("max_extend_tokens")
+    sched_mode = "continuous_batching" if kind in ("continuous", "naive", "paged") else "unknown"
+    engine = EngineSpec.from_dict(
+        {
+            "model": {
+                "id": model,
+                "dtype": str(meta_raw.get("dtype") or "unknown"),
+                "quantization": {"method": "none", "bits": None, "group_size": None},
+            },
+            "attention": {
+                "backend": (
+                    backend_name if backend_name in ("torch", "fi", "fa", "hybrid") else "unknown"
+                ),
+                "prefill_backend": pre if pre in ("torch", "fi", "fa") else "unknown",
+                "decode_backend": dec if dec in ("torch", "fi", "fa") else "unknown",
+                "page_size": int(page_size) if isinstance(page_size, int) else None,
+                "extra": {},
+            },
+            "kv_cache": {
+                "management": management,
+                "prefix_cache_type": prefix_type,
+                "page_size": int(page_size) if isinstance(page_size, int) else None,
+                "num_pages": int(num_pages) if isinstance(num_pages, int) else None,
+                "token_capacity": token_capacity,
+                "memory_ratio": None,
+                "gpu_memory_utilization": None,
+                "quantization": {"method": "none", "bits": None},
+            },
+            "scheduler": {
+                "mode": sched_mode,
+                "policy": policy,
+                "chunked_prefill": bool(max_extend) if isinstance(max_extend, int) else False,
+                "max_extend_tokens": int(max_extend) if isinstance(max_extend, int) else None,
+                "max_running_req": int(max_running) if isinstance(max_running, int) else None,
+                "pd_separation": {"enabled": False},
+            },
+            "parallelism": {
+                "type": "single",
+                "tp_size": 1,
+                "dp_size": 1,
+                "pp_size": 1,
+                "world_size": 1,
+            },
+            "cuda_graph": {
+                "enabled": False,
+                "captured_batch_sizes": [],
+                "max_capture_batch_size": None,
+            },
+        }
+    )
+    engine.validate()
+    return engine.to_dict()
+
+
+def _legacy_workload_spec(
+    *,
+    num_requests: int,
+    input_len: int | None = None,
+    output_len: int | None = None,
+    shared_prefix_len: int = 0,
+) -> dict[str, Any]:
+    return {
+        "scenario": "custom",
+        "num_requests": int(num_requests),
+        "concurrency": None,
+        "input_len": int(input_len) if input_len is not None else None,
+        "output_len": int(output_len) if output_len is not None else None,
+        "shared_prefix_len": int(shared_prefix_len),
+        "cache_state": "none",
+        "arrival_pattern": "closed_loop",
+        "seed": 0,
+        "warmup": 0,
+        "sweep_axis": None,
+        "requests_per_concurrency": None,
+        "extra": {},
+    }
+
+
+def _legacy_environment(meta_raw: Mapping[str, Any]) -> dict[str, Any]:
+    cuda_device = meta_raw.get("cuda_device")
+    return {
+        "gpu_model": str(cuda_device) if cuda_device else "unknown",
+        "gpu_count": 1 if cuda_device else None,
+        "gpu_total_memory_gb": None,
+        "driver_version": "unknown",
+        "torch_version": str(meta_raw.get("torch_version") or "unknown"),
+        "transformers_version": str(meta_raw.get("transformers_version") or "unknown"),
+    }
+
+
 def _normalize_golden_json(data: Mapping[str, Any], path: Path, root: Path) -> dict[str, Any]:
     raw_kind = str(data.get("kind") or "golden")
     if raw_kind not in {"golden", "paged", "continuous", "naive"}:
@@ -268,6 +397,8 @@ def _normalize_golden_json(data: Mapping[str, Any], path: Path, root: Path) -> d
         git_commit="unknown",
         tags=list(dict.fromkeys(["legacy", artifact_kind, label])),
         notes=f"由 {rel} 只读适配（{timing_mode} timing）",
+        source="legacy_json",
+        source_path=rel,
     )
     config = {
         "source_path": rel,
@@ -291,6 +422,18 @@ def _normalize_golden_json(data: Mapping[str, Any], path: Path, root: Path) -> d
         "cases": cases_entries,
         "capabilities": capabilities,
         "logits": logits_info,
+        "workload": _legacy_workload_spec(
+            num_requests=total,
+            input_len=(cases_entries[0]["input_tokens"] if cases_entries else None),
+            output_len=(cases_entries[0]["output_tokens"] if cases_entries else None),
+        ),
+        "engine": _legacy_engine_spec(
+            meta_raw,
+            label=label,
+            kind=artifact_kind,
+            model=str(meta_raw.get("model") or "unknown"),
+        ),
+        "environment": _legacy_environment(meta_raw),
     }
 
 
@@ -301,6 +444,12 @@ def _normalize_hf_bench_json(data: Mapping[str, Any], path: Path, root: Path) ->
     per_request = [item for item in (data.get("per_request") or []) if isinstance(item, dict)]
     load_name = str(load.get("name") or path.stem)
     input_lens = [int(item) for item in (load.get("input_lens") or []) if isinstance(item, int)]
+    raw_output_lens = load.get("output_lens")
+    output_lens = (
+        [int(item) for item in raw_output_lens if isinstance(item, int)]
+        if isinstance(raw_output_lens, list)
+        else []
+    )
 
     requests: list[RequestRecord] = []
     for index, item in enumerate(per_request):
@@ -352,6 +501,8 @@ def _normalize_hf_bench_json(data: Mapping[str, Any], path: Path, root: Path) ->
         git_commit="unknown",
         tags=list(dict.fromkeys(["legacy", "bench-hf", load_name])),
         notes=f"由 {rel}（HF 基线）只读适配",
+        source="legacy_json",
+        source_path=rel,
     )
     capabilities = {
         "timing": "full",
@@ -381,6 +532,18 @@ def _normalize_hf_bench_json(data: Mapping[str, Any], path: Path, root: Path) ->
         "cases": [],
         "capabilities": capabilities,
         "logits": None,
+        "workload": _legacy_workload_spec(
+            num_requests=len(per_request),
+            input_len=(input_lens[0] if input_lens and len(set(input_lens)) == 1 else None),
+            output_len=(output_lens[0] if output_lens and len(set(output_lens)) == 1 else None),
+        ),
+        "engine": _legacy_engine_spec(
+            meta_raw,
+            label=load_name,
+            kind="bench-hf",
+            model=str(meta_raw.get("model") or "unknown"),
+        ),
+        "environment": _legacy_environment(meta_raw),
     }
 
 
@@ -451,6 +614,47 @@ def scan_legacy_artifacts(
     return artifacts
 
 
+def artifact_dimensions(artifact: Mapping[str, Any]) -> dict[str, Any]:
+    workload = artifact.get("workload") or {}
+    engine = artifact.get("engine") or {}
+    model = engine.get("model") or {}
+    attention = engine.get("attention") or {}
+    kv_cache = engine.get("kv_cache") or {}
+    scheduler = engine.get("scheduler") or {}
+    parallelism = engine.get("parallelism") or {}
+    cuda_graph = engine.get("cuda_graph") or {}
+    model_quant = model.get("quantization") or {}
+    kv_quant = kv_cache.get("quantization") or {}
+    meta = artifact.get("meta") or {}
+    return {
+        "experiment_id": artifact.get("experiment_id"),
+        "case_id": artifact.get("case_id"),
+        "scenario": workload.get("scenario"),
+        "concurrency": workload.get("concurrency"),
+        "input_len": workload.get("input_len"),
+        "output_len": workload.get("output_len"),
+        "shared_prefix_len": workload.get("shared_prefix_len"),
+        "cache_state": workload.get("cache_state"),
+        "attention_backend": attention.get("backend"),
+        "kv_management": kv_cache.get("management"),
+        "prefix_cache_type": kv_cache.get("prefix_cache_type"),
+        "scheduler_mode": scheduler.get("mode"),
+        "scheduler_policy": scheduler.get("policy"),
+        "parallelism_type": parallelism.get("type"),
+        "model_quant": model_quant.get("method"),
+        "kv_quant": kv_quant.get("method"),
+        "cuda_graph_enabled": (int(bool(cuda_graph.get("enabled"))) if cuda_graph else None),
+        "page_size": kv_cache.get("page_size") or attention.get("page_size"),
+        "memory_ratio": kv_cache.get("memory_ratio") or kv_cache.get("gpu_memory_utilization"),
+        "num_pages": kv_cache.get("num_pages"),
+        "token_capacity": kv_cache.get("token_capacity"),
+        "source": artifact.get("source"),
+        "artifact_kind": artifact.get("artifact_kind"),
+        "source_path": artifact.get("source_path"),
+        "meta_labels": meta.get("label"),
+    }
+
+
 def artifact_to_list_row(artifact: Mapping[str, Any]) -> dict[str, Any]:
     meta = artifact.get("meta") or {}
     summary = artifact.get("summary") or {}
@@ -458,6 +662,7 @@ def artifact_to_list_row(artifact: Mapping[str, Any]) -> dict[str, Any]:
     itl = summary.get("itl_ms") or {}
     tpot = summary.get("tpot_ms") or {}
     e2el = summary.get("e2el_ms") or {}
+    dimensions = artifact_dimensions(artifact)
     return {
         "run_id": meta.get("run_id"),
         "created_at": meta.get("created_at"),
@@ -488,6 +693,30 @@ def artifact_to_list_row(artifact: Mapping[str, Any]) -> dict[str, Any]:
         "artifact_kind": artifact.get("artifact_kind"),
         "source_path": artifact.get("source_path"),
         "capabilities": artifact.get("capabilities"),
+        "experiment_id": dimensions["experiment_id"],
+        "case_id": dimensions["case_id"],
+        "scenario": dimensions["scenario"],
+        "concurrency": dimensions["concurrency"],
+        "input_len": dimensions["input_len"],
+        "output_len": dimensions["output_len"],
+        "shared_prefix_len": dimensions["shared_prefix_len"],
+        "cache_state": dimensions["cache_state"],
+        "attention_backend": dimensions["attention_backend"],
+        "kv_management": dimensions["kv_management"],
+        "prefix_cache_type": dimensions["prefix_cache_type"],
+        "scheduler_mode": dimensions["scheduler_mode"],
+        "scheduler_policy": dimensions["scheduler_policy"],
+        "parallelism_type": dimensions["parallelism_type"],
+        "model_quant": dimensions["model_quant"],
+        "kv_quant": dimensions["kv_quant"],
+        "cuda_graph_enabled": dimensions["cuda_graph_enabled"],
+        "page_size": dimensions["page_size"],
+        "memory_ratio": dimensions["memory_ratio"],
+        "num_pages": dimensions["num_pages"],
+        "token_capacity": dimensions["token_capacity"],
+        "workload": artifact.get("workload") or {},
+        "engine": artifact.get("engine") or {},
+        "environment": artifact.get("environment") or {},
     }
 
 
@@ -504,6 +733,11 @@ def artifact_to_run_record(
         requests=[RequestRecord.from_dict(item) for item in (artifact.get("requests") or [])],
         server_stats=list(artifact.get("server_stats") or []),
         correctness=artifact.get("correctness"),
+        experiment_id=artifact.get("experiment_id"),
+        case_id=artifact.get("case_id"),
+        workload=dict(artifact.get("workload") or {}),
+        engine=dict(artifact.get("engine") or {}),
+        environment=dict(artifact.get("environment") or {}),
     )
 
 
@@ -562,6 +796,198 @@ def compare_cases(baseline: Mapping[str, Any], candidate: Mapping[str, Any]) -> 
     }
 
 
+def _nested_get(data: Mapping[str, Any] | None, path: str) -> Any:
+    current: Any = data or {}
+    for key in path.split("."):
+        if not isinstance(current, Mapping):
+            return None
+        current = current.get(key)
+    return current
+
+
+def _component_diff(
+    baseline: Mapping[str, Any], candidate: Mapping[str, Any]
+) -> list[dict[str, Any]]:
+    base_workload = baseline.get("workload") or {}
+    cand_workload = candidate.get("workload") or {}
+    base_engine = baseline.get("engine") or {}
+    cand_engine = candidate.get("engine") or {}
+    base_meta = baseline.get("meta") or {}
+    cand_meta = candidate.get("meta") or {}
+
+    group_specs: list[
+        tuple[str, str, list[tuple[str, str]], Mapping[str, Any], Mapping[str, Any]]
+    ] = [
+        (
+            "workload",
+            "工作负载",
+            [
+                ("scenario", "场景"),
+                ("concurrency", "并发"),
+                ("input_len", "输入长度"),
+                ("output_len", "输出长度"),
+                ("num_requests", "请求数"),
+                ("shared_prefix_len", "共享前缀长度"),
+                ("cache_state", "Cache 状态"),
+            ],
+            base_workload,
+            cand_workload,
+        ),
+        (
+            "model",
+            "模型与量化",
+            [
+                ("id", "模型"),
+                ("dtype", "dtype"),
+                ("quantization.method", "模型量化方法"),
+                ("quantization.bits", "模型量化位宽"),
+            ],
+            base_engine.get("model") or {},
+            cand_engine.get("model") or {},
+        ),
+        (
+            "attention",
+            "注意力后端",
+            [
+                ("backend", "有效后端"),
+                ("prefill_backend", "Prefill 后端"),
+                ("decode_backend", "Decode 后端"),
+                ("page_size", "Page Size"),
+            ],
+            base_engine.get("attention") or {},
+            cand_engine.get("attention") or {},
+        ),
+        (
+            "kv_cache",
+            "KV Cache / 显存预算",
+            [
+                ("management", "KV 管理"),
+                ("prefix_cache_type", "前缀缓存类型"),
+                ("page_size", "Page Size"),
+                ("num_pages", "页数"),
+                ("token_capacity", "Token 容量"),
+                ("memory_ratio", "Memory Ratio"),
+                ("quantization.method", "KV 量化方法"),
+                ("quantization.bits", "KV 量化位宽"),
+            ],
+            base_engine.get("kv_cache") or {},
+            cand_engine.get("kv_cache") or {},
+        ),
+        (
+            "scheduler",
+            "调度器",
+            [
+                ("mode", "模式"),
+                ("policy", "策略"),
+                ("chunked_prefill", "Chunked Prefill"),
+                ("max_running_req", "max_running_req"),
+                ("max_extend_tokens", "max_extend_tokens"),
+                ("pd_separation.enabled", "PD 分离"),
+            ],
+            base_engine.get("scheduler") or {},
+            cand_engine.get("scheduler") or {},
+        ),
+        (
+            "parallelism",
+            "并行方式",
+            [
+                ("type", "类型"),
+                ("tp_size", "TP"),
+                ("dp_size", "DP"),
+                ("pp_size", "PP"),
+                ("world_size", "World Size"),
+            ],
+            base_engine.get("parallelism") or {},
+            cand_engine.get("parallelism") or {},
+        ),
+        (
+            "cuda_graph",
+            "CUDA Graph",
+            [
+                ("enabled", "是否开启"),
+                ("max_capture_batch_size", "最大捕获 Batch Size"),
+            ],
+            base_engine.get("cuda_graph") or {},
+            cand_engine.get("cuda_graph") or {},
+        ),
+    ]
+    result: list[dict[str, Any]] = []
+    for group, group_label, field_defs, base_data, cand_data in group_specs:
+        items = []
+        for path, label in field_defs:
+            base_value = _nested_get(base_data, path)
+            cand_value = _nested_get(cand_data, path)
+            items.append(
+                {
+                    "key": path,
+                    "label": label,
+                    "baseline": base_value,
+                    "candidate": cand_value,
+                    "same": base_value == cand_value,
+                }
+            )
+        result.append({"group": group, "label": group_label, "items": items})
+
+    harness_pairs = [
+        ("label", "Label", base_meta.get("label"), cand_meta.get("label")),
+        ("source", "来源", baseline.get("source"), candidate.get("source")),
+        (
+            "artifact_kind",
+            "类型",
+            baseline.get("artifact_kind") or base_meta.get("mode"),
+            candidate.get("artifact_kind") or cand_meta.get("mode"),
+        ),
+        ("git_commit", "Commit", base_meta.get("git_commit"), cand_meta.get("git_commit")),
+        (
+            "source_path",
+            "来源路径",
+            base_meta.get("source_path") or baseline.get("source_path"),
+            cand_meta.get("source_path") or candidate.get("source_path"),
+        ),
+    ]
+    result.append(
+        {
+            "group": "harness",
+            "label": "实验归类",
+            "items": [
+                {
+                    "key": key,
+                    "label": label,
+                    "baseline": base_value,
+                    "candidate": cand_value,
+                    "same": base_value == cand_value,
+                }
+                for key, label, base_value, cand_value in harness_pairs
+            ],
+        }
+    )
+    return result
+
+
+def _fairness_warning(baseline: Mapping[str, Any], candidate: Mapping[str, Any]) -> str | None:
+    base_meta = baseline.get("meta") or {}
+    cand_meta = candidate.get("meta") or {}
+    reasons: list[str] = []
+    if base_meta.get("model") != cand_meta.get("model"):
+        reasons.append("模型不同")
+    base_workload = baseline.get("workload") or {}
+    cand_workload = candidate.get("workload") or {}
+    labels = {
+        "scenario": "场景",
+        "concurrency": "并发",
+        "input_len": "输入长度",
+        "output_len": "输出长度",
+        "shared_prefix_len": "共享前缀长度",
+        "cache_state": "Cache 状态",
+    }
+    for key, label in labels.items():
+        if base_workload.get(key) != cand_workload.get(key):
+            reasons.append(f"{label}不同")
+    if not reasons:
+        return None
+    return "工作负载/模型不一致（" + "；".join(reasons) + "），性能差异不能直接归因于引擎优化"
+
+
 def compare_artifacts(
     baseline: Mapping[str, Any],
     candidate: Mapping[str, Any],
@@ -588,6 +1014,8 @@ def compare_artifacts(
     data["candidate_meta"] = cand_meta_data
     data["baseline_correctness"] = baseline.get("correctness")
     data["candidate_correctness"] = candidate.get("correctness")
+    data["component_diff"] = _component_diff(baseline, candidate)
+    data["fairness_warning"] = _fairness_warning(baseline, candidate)
 
     def _dim(base_value: Any, cand_value: Any) -> dict[str, Any]:
         return {"baseline": base_value, "candidate": cand_value, "same": base_value == cand_value}

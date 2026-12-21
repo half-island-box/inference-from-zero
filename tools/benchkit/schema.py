@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 @dataclass
@@ -27,6 +27,8 @@ class RequestRecord:
     input_tokens: int = 0
     finish_reason: str | None = None
     error: str | None = None
+    cached_tokens: int = 0
+    cache_phase: str = "none"
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -65,6 +67,11 @@ class MetricSummary:
     steady_state_output_throughput_tok_s: float | None = None
     steady_state_duration_s: float | None = None
     steady_state_tokens: float | None = None
+    prompt_throughput_tok_s: float = 0.0
+    prefill_throughput_tok_s: float | None = None
+    kv: dict[str, Any] = field(default_factory=dict)
+    memory: dict[str, Any] = field(default_factory=dict)
+    prefix_cache: dict[str, Any] | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -86,6 +93,8 @@ class RunMeta:
     git_commit: str = "unknown"
     tags: list[str] = field(default_factory=list)
     notes: str = ""
+    source: str = "bench_store"
+    source_path: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -104,13 +113,24 @@ class RunRecord:
     requests: list[RequestRecord] = field(default_factory=list)
     server_stats: list[dict[str, Any]] = field(default_factory=list)
     correctness: dict[str, Any] | None = None
+    experiment_id: str | None = None
+    case_id: str | None = None
+    workload: dict[str, Any] = field(default_factory=dict)
+    engine: dict[str, Any] = field(default_factory=dict)
+    environment: dict[str, Any] = field(default_factory=dict)
     schema_version: int = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "schema_version": self.schema_version,
+            "run_id": self.meta.run_id,
+            "experiment_id": self.experiment_id,
+            "case_id": self.case_id,
             "meta": self.meta.to_dict(),
             "config": self.config,
+            "workload": self.workload,
+            "engine": self.engine,
+            "environment": self.environment,
             "summary": self.summary.to_dict(),
             "requests": [req.to_dict() for req in self.requests],
             "server_stats": self.server_stats,
@@ -130,6 +150,11 @@ class RunRecord:
             requests=[RequestRecord.from_dict(item) for item in data.get("requests") or []],
             server_stats=list(data.get("server_stats") or []),
             correctness=data.get("correctness"),
+            experiment_id=data.get("experiment_id"),
+            case_id=data.get("case_id"),
+            workload=dict(data.get("workload") or {}),
+            engine=dict(data.get("engine") or {}),
+            environment=dict(data.get("environment") or {}),
         )
 
     def to_json(self, indent: int = 2) -> str:

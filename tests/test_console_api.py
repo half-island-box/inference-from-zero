@@ -504,3 +504,204 @@ def test_legacy_artifacts_listed_filtered_detailed_and_compared(tmp_path: Path) 
     assert golden_data["compatible"] is False
     assert golden_data["comparison_mode"] == "none"
     assert any("no comparable metrics" in item for item in golden_data["incompatibilities"])
+
+
+def _apply_v2_spec(
+    record: RunRecord,
+    *,
+    experiment_id: str = "exp-1",
+    case_id: str = "case-1",
+    scenario: str = "interactive",
+    concurrency: int = 1,
+    input_len: int = 1024,
+    output_len: int = 256,
+    attention_backend: str = "fi",
+    kv_management: str = "radix",
+    scheduler_policy: str = "prefill_first",
+    memory_ratio: float = 0.9,
+    num_pages: int = 100,
+    token_capacity: int = 1600,
+    page_size: int = 16,
+    model_quant: str = "none",
+    kv_quant: str = "none",
+    cuda_graph: bool = False,
+) -> RunRecord:
+    record.experiment_id = experiment_id
+    record.case_id = case_id
+    record.workload = {
+        "scenario": scenario,
+        "num_requests": record.summary.total,
+        "concurrency": concurrency,
+        "input_len": input_len,
+        "output_len": output_len,
+        "shared_prefix_len": 0,
+        "cache_state": "none",
+        "arrival_pattern": "closed_loop",
+        "seed": 0,
+        "warmup": 0,
+        "sweep_axis": None,
+        "requests_per_concurrency": None,
+        "extra": {},
+    }
+    record.engine = {
+        "model": {
+            "id": record.meta.model,
+            "dtype": "bfloat16",
+            "quantization": {"method": model_quant, "bits": None, "group_size": None},
+        },
+        "attention": {
+            "backend": attention_backend,
+            "prefill_backend": attention_backend if attention_backend != "hybrid" else "fi",
+            "decode_backend": attention_backend if attention_backend != "hybrid" else "fa",
+            "page_size": page_size,
+            "extra": {},
+        },
+        "kv_cache": {
+            "management": kv_management,
+            "prefix_cache_type": "radix" if kv_management == "radix" else "naive",
+            "page_size": page_size,
+            "num_pages": num_pages,
+            "token_capacity": token_capacity,
+            "memory_ratio": memory_ratio,
+            "gpu_memory_utilization": memory_ratio,
+            "quantization": {"method": kv_quant, "bits": None},
+        },
+        "scheduler": {
+            "mode": "continuous_batching",
+            "policy": scheduler_policy,
+            "chunked_prefill": True,
+            "max_extend_tokens": 2048,
+            "max_running_req": 32,
+            "pd_separation": {"enabled": False},
+        },
+        "parallelism": {
+            "type": "single",
+            "tp_size": 1,
+            "dp_size": 1,
+            "pp_size": 1,
+            "world_size": 1,
+        },
+        "cuda_graph": {
+            "enabled": cuda_graph,
+            "captured_batch_sizes": [],
+            "max_capture_batch_size": None,
+        },
+    }
+    record.environment = {
+        "gpu_model": "RTX 3090",
+        "gpu_count": 1,
+        "gpu_total_memory_gb": 24.0,
+        "torch_version": "2.11",
+        "transformers_version": "4.57",
+    }
+    return record
+
+
+def test_console_v2_dimension_filters_compare_diff_and_fairness(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "bench")
+    base = _apply_v2_spec(
+        _run_record("run-a", created_at="2026-12-21T10:00:00Z"),
+        experiment_id="exp-1",
+        case_id="c1",
+        scenario="interactive",
+        concurrency=1,
+        input_len=1024,
+        attention_backend="fi",
+        kv_management="radix",
+        scheduler_policy="prefill_first",
+        memory_ratio=0.9,
+        num_pages=100,
+        page_size=16,
+        token_capacity=1600,
+    )
+    cand = _apply_v2_spec(
+        _run_record("run-b", created_at="2026-12-21T11:00:00Z", ttft=12.0),
+        experiment_id="exp-2",
+        case_id="c2",
+        scenario="concurrency_sweep",
+        concurrency=16,
+        input_len=2048,
+        attention_backend="fa",
+        kv_management="paged",
+        scheduler_policy="decode_first",
+        memory_ratio=0.75,
+        num_pages=200,
+        page_size=32,
+        token_capacity=6400,
+    )
+    same = _apply_v2_spec(
+        _run_record("run-c", created_at="2026-12-21T12:00:00Z"),
+        experiment_id="exp-1",
+        case_id="c1-repeat",
+        scenario="interactive",
+        concurrency=1,
+        input_len=1024,
+        attention_backend="fi",
+        kv_management="radix",
+        scheduler_policy="prefill_first",
+        memory_ratio=0.9,
+        num_pages=100,
+        page_size=16,
+        token_capacity=1600,
+    )
+    for record in (base, cand, same):
+        store.save(record)
+    client = TestClient(create_app(tmp_path))
+
+    def ids(**params) -> list[str]:
+        return [row["run_id"] for row in client.get("/api/runs", params=params).json()]
+
+    assert ids(scenario="interactive") == ["run-c", "run-a"]
+    assert ids(experiment_id="exp-1") == ["run-c", "run-a"]
+    assert ids(concurrency=16) == ["run-b"]
+    assert ids(concurrency_min=2) == ["run-b"]
+    assert ids(concurrency_max=4) == ["run-c", "run-a"]
+    assert ids(input_len=2048) == ["run-b"]
+    assert ids(attention_backend="fa") == ["run-b"]
+    assert ids(kv_management="radix") == ["run-c", "run-a"]
+    assert ids(scheduler_policy="decode_first") == ["run-b"]
+    assert ids(memory_ratio_min=0.8) == ["run-c", "run-a"]
+    assert ids(memory_ratio_max=0.8) == ["run-b"]
+    assert ids(page_size=32) == ["run-b"]
+    assert ids(num_pages=200) == ["run-b"]
+    assert ids(token_capacity=1600) == ["run-c", "run-a"]
+    assert ids(cuda_graph_enabled="false") == ["run-c", "run-b", "run-a"]
+
+    detail = client.get("/api/runs/run-a").json()
+    assert detail["workload"]["scenario"] == "interactive"
+    assert detail["engine"]["attention"]["backend"] == "fi"
+    assert detail["environment"]["gpu_model"] == "RTX 3090"
+    assert detail["experiment_id"] == "exp-1"
+
+    diff = client.get("/api/compare", params={"baseline": "run-a", "candidate": "run-b"}).json()
+    groups = {group["group"]: group for group in diff["component_diff"]}
+    assert {
+        "workload",
+        "model",
+        "attention",
+        "kv_cache",
+        "scheduler",
+        "parallelism",
+        "cuda_graph",
+        "harness",
+    } <= set(groups)
+    workload_items = {item["key"]: item for item in groups["workload"]["items"]}
+    assert workload_items["scenario"] == {
+        "key": "scenario",
+        "label": "场景",
+        "baseline": "interactive",
+        "candidate": "concurrency_sweep",
+        "same": False,
+    }
+    assert workload_items["concurrency"]["same"] is False
+    attention_items = {item["key"]: item for item in groups["attention"]["items"]}
+    assert attention_items["backend"]["baseline"] == "fi"
+    assert attention_items["backend"]["candidate"] == "fa"
+    assert "工作负载/模型不一致" in diff["fairness_warning"]
+    assert "并发不同" in diff["fairness_warning"]
+    assert diff["dimension_diff"]["mode"]["same"] is True
+
+    same_diff = client.get(
+        "/api/compare", params={"baseline": "run-a", "candidate": "run-c"}
+    ).json()
+    assert same_diff["fairness_warning"] is None

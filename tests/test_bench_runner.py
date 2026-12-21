@@ -356,3 +356,247 @@ def test_runner_derives_offline_profile_and_lists_profiles(
     # 未知 profile 返回 1
     assert runner.main(["--profile", "unknown-profile", "--bench-dir", str(tmp_path)]) == 1
     assert "error:" in capsys.readouterr().err
+
+
+def test_runner_writes_v2_spec_and_sweep_metadata(tmp_path: Path) -> None:
+    profile_path = _write_profile(tmp_path)
+    bench_dir = tmp_path / "bench"
+    with fake_openai_server(tokens=("A", "B"), token_delay_s=0.0) as server:
+        rc = runner.main(
+            [
+                "--profile",
+                str(profile_path),
+                "--base-url",
+                server.base_url,
+                "--bench-dir",
+                str(bench_dir),
+                "--concurrency",
+                "1,2",
+                "--sample-interval",
+                "0",
+            ]
+        )
+    assert rc == 0
+    rows = RunStore(bench_dir).list_runs()
+    records = [RunStore(bench_dir).get(row["run_id"]) for row in rows]
+    assert all(record is not None for record in records)
+    valid_records = [record for record in records if record is not None]
+    assert len(valid_records) == 2
+    assert len({record.experiment_id for record in valid_records}) == 1
+    assert len({record.case_id for record in valid_records}) == 2
+    for record in valid_records:
+        assert record.schema_version == 2
+        assert record.workload["scenario"] == "custom"
+        assert record.workload["sweep_axis"] == {
+            "name": "concurrency",
+            "value": record.workload["concurrency"],
+        }
+        assert record.engine["model"]["id"] == "test-model"
+        assert record.engine["attention"]["backend"] == "torch"
+        assert record.engine["kv_cache"]["management"] == "paged"
+        assert record.engine["parallelism"]["type"] == "single"
+        assert record.engine["cuda_graph"]["enabled"] is False
+        assert record.environment["torch_version"]
+        assert all(req.cache_phase == "none" for req in record.requests)
+
+
+def test_runner_prefix_cache_phases_and_metrics(tmp_path: Path) -> None:
+    profile_path = tmp_path / "prefix.json"
+    profile_path.write_text(
+        json.dumps(
+            {
+                "name": "prefix-test",
+                "mode": "serving",
+                "engine": {"model": "test-model", "cache_type": "radix", "page_size": 16},
+                "workload": {
+                    "scenario": "prefix_cache",
+                    "num_requests": 3,
+                    "concurrency": 1,
+                    "input_len": 8,
+                    "shared_prefix_len": 4,
+                    "output_len": 3,
+                    "cache_state": "mixed",
+                    "warmup": 0,
+                    "sample_interval": 0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    bench_dir = tmp_path / "bench"
+    with fake_openai_server(tokens=("A", "B", "C"), token_delay_s=0.002) as server:
+        rc = runner.main(
+            [
+                "--profile",
+                str(profile_path),
+                "--base-url",
+                server.base_url,
+                "--bench-dir",
+                str(bench_dir),
+            ]
+        )
+    assert rc == 0
+    record = RunStore(bench_dir).get(RunStore(bench_dir).list_runs()[0]["run_id"])
+    assert record is not None
+    assert record.workload["scenario"] == "prefix_cache"
+    assert record.workload["shared_prefix_len"] == 4
+    assert [req.cache_phase for req in record.requests] == ["cold", "warm", "warm"]
+    assert record.summary.prefix_cache is not None
+    prefix = record.summary.prefix_cache
+    assert prefix["cold_ttft_p50_ms"] is not None
+    assert prefix["warm_ttft_p50_ms"] is not None
+    assert prefix["cold_ttft_p95_ms"] is not None
+    assert prefix["warm_ttft_p95_ms"] is not None
+    assert "p95" in record.summary.ttft_ms
+
+
+def test_assign_cache_phases_prefers_cached_tokens() -> None:
+    from tools.benchkit.schema import RequestRecord
+
+    records = [
+        RequestRecord(index=0, ok=True, cached_tokens=0),
+        RequestRecord(index=1, ok=True, cached_tokens=4),
+        RequestRecord(index=2, ok=True, cached_tokens=4),
+    ]
+    runner._assign_cache_phases(records, "prefix_cache", "cold")
+    assert [record.cache_phase for record in records] == ["cold", "warm", "warm"]
+    runner._assign_cache_phases(records, "custom", "warm")
+    assert all(record.cache_phase == "none" for record in records)
+
+
+def test_runner_uses_runtime_engine_info(tmp_path: Path) -> None:
+    profile_path = tmp_path / "engine-info.json"
+    profile_path.write_text(
+        json.dumps(
+            {
+                "name": "runtime-engine",
+                "mode": "serving",
+                "engine": {
+                    "model": "fallback-model",
+                    "page_size": 16,
+                    "cache_type": "radix",
+                    "scheduler_policy": "prefill_first",
+                },
+                "workload": {
+                    "num_requests": 2,
+                    "concurrency": 2,
+                    "input_len": 8,
+                    "output_len": 3,
+                    "sample_interval": 0,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    engine_info = {
+        "model": {
+            "id": "runtime-model",
+            "dtype": "bfloat16",
+            "quantization": {"method": "none", "bits": None, "group_size": None},
+        },
+        "attention": {
+            "backend": "fa",
+            "prefill_backend": "fa",
+            "decode_backend": "fa",
+            "page_size": 32,
+            "extra": {},
+        },
+        "kv_cache": {
+            "management": "radix",
+            "prefix_cache_type": "radix",
+            "page_size": 32,
+            "num_pages": 123,
+            "token_capacity": 3936,
+            "memory_ratio": 0.75,
+            "gpu_memory_utilization": 0.75,
+            "quantization": {"method": "none", "bits": None},
+        },
+        "scheduler": {
+            "mode": "continuous_batching",
+            "policy": "interleave",
+            "chunked_prefill": True,
+            "max_extend_tokens": 512,
+            "max_running_req": 8,
+            "pd_separation": {"enabled": False},
+        },
+        "parallelism": {
+            "type": "single",
+            "tp_size": 1,
+            "dp_size": 1,
+            "pp_size": 1,
+            "world_size": 1,
+        },
+        "cuda_graph": {
+            "enabled": False,
+            "captured_batch_sizes": [],
+            "max_capture_batch_size": None,
+        },
+    }
+    environment = {
+        "gpu_model": "RTX 3090",
+        "gpu_count": 1,
+        "gpu_total_memory_bytes": 24 * 1024**3,
+        "torch_version": "2.11.0",
+    }
+    bench_dir = tmp_path / "bench"
+    with fake_openai_server(
+        tokens=("A", "B", "C"),
+        token_delay_s=0.0,
+        engine_info=engine_info,
+        environment=environment,
+    ) as server:
+        rc = runner.main(
+            [
+                "--profile",
+                str(profile_path),
+                "--base-url",
+                server.base_url,
+                "--bench-dir",
+                str(bench_dir),
+            ]
+        )
+    assert rc == 0
+    record = RunStore(bench_dir).get(RunStore(bench_dir).list_runs()[0]["run_id"])
+    assert record is not None
+    assert record.engine["model"]["id"] == "runtime-model"
+    assert record.engine["attention"]["backend"] == "fa"
+    assert record.engine["attention"]["page_size"] == 32
+    assert record.engine["kv_cache"]["num_pages"] == 123
+    assert record.engine["kv_cache"]["token_capacity"] == 3936
+    assert record.engine["kv_cache"]["memory_ratio"] == 0.75
+    assert record.engine["scheduler"]["policy"] == "interleave"
+    assert record.engine["scheduler"]["max_running_req"] == 8
+    assert record.environment["gpu_model"] == "RTX 3090"
+    assert record.environment["gpu_total_memory_gb"] == pytest.approx(24.0)
+
+
+def test_runner_rejects_unimplemented_engine_features(tmp_path: Path) -> None:
+    profile_path = tmp_path / "bad-feature.json"
+    profile_path.write_text(
+        json.dumps(
+            {
+                "name": "bad-feature",
+                "mode": "serving",
+                "engine": {
+                    "model": "test-model",
+                    "model_quantization": {"method": "gptq", "bits": 4},
+                },
+                "workload": {"num_requests": 1, "sample_interval": 0},
+            }
+        ),
+        encoding="utf-8",
+    )
+    bench_dir = tmp_path / "bench"
+    with fake_openai_server(tokens=("A",), token_delay_s=0.0) as server:
+        rc = runner.main(
+            [
+                "--profile",
+                str(profile_path),
+                "--base-url",
+                server.base_url,
+                "--bench-dir",
+                str(bench_dir),
+            ]
+        )
+    assert rc == 1
+    assert RunStore(bench_dir).list_runs() == []

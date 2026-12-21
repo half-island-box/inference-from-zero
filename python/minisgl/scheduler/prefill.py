@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 import torch
 
@@ -43,6 +43,7 @@ class PrefillAdder:
     table_manager: TableManager
     max_seq_len: int
     stats: SchedulerStats | None = None
+    admission_sink: Callable[[int, int, int], None] | None = None
 
     def _estimate(self, pending: PendingReq, cached_len: int) -> tuple[int, int]:
         """返回 (输出长度, 需预留的 token 数)，预留里包含页尾浪费。"""
@@ -76,6 +77,8 @@ class PrefillAdder:
             self.stats.record_prefill_admission(
                 prompt_tokens=len(pending.input_ids), cached_tokens=cached_len
             )
+        if self.admission_sink is not None:
+            self.admission_sink(pending.uid, len(pending.input_ids), cached_len)
         return handle, table_idx
 
     def _make_req(
@@ -131,6 +134,7 @@ class PrefillManager:
     max_extend_tokens: int = 8192
     pending_list: list[PendingReq] = field(default_factory=list)
     stats: SchedulerStats | None = None
+    admission_sink: Callable[[int, int, int], None] | None = None
 
     def __post_init__(self) -> None:
         if self.max_extend_tokens < 1:
@@ -152,6 +156,7 @@ class PrefillManager:
             table_manager=self.table_manager,
             max_seq_len=self.max_seq_len,
             stats=self.stats,
+            admission_sink=self.admission_sink,
         )
         reqs: list[Req] = []
         chunked_list: list[PendingReq] = []

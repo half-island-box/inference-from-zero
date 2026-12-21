@@ -19,6 +19,7 @@
 | Bench 闭环 P2 | 服务端 `/stats` + `/metrics`、真实 usage、压测采样（CPU 测试完成） | `python/minisgl/metrics/` + `tools/benchkit/sampler.py` |
 | Bench 闭环 P3 | 统一 runner / profile 矩阵 / 基线与回归 / 离线适配 / 稳态吞吐（CPU 测试完成） | `tools/benchkit/{profiles,server_ctl,runner,compare,offline}.py` |
 | Bench 闭环 P4 | Web 控制台 MVP：Runs / Detail / Compare（CPU 测试完成） | `console/server.py` + `console/static/` |
+| Bench schema v2 | 引擎维度 / 工作负载 spec、四场景 profile、新指标、分组筛选与组件差异（CPU 测试完成） | `tools/benchkit/spec.py` + `python/minisgl` 观测扩展 + `console/` |
 
 ## 环境要求
 
@@ -358,6 +359,7 @@ P4 Web 控制台：
 - `console/server.py`：只读 FastAPI 后端（`/api/health`、`/api/runs`、`/api/runs/{run_id}`、`/api/compare`）与静态前端服务，默认绑定 `127.0.0.1:8000`；
 - `console/static/`：原生 JS + SVG 单页（Runs 列表过滤 / Run 详情 KPI 与图表 / Compare 对比视图，Compare 同样支持模型/Label/Mode/来源/类型/Tag/Commit 筛选，仅展示可比较的 candidate，并展示两份数据的模型/Label/Mode/来源/类型差异与统计口径差异），零外部依赖、浅色与深色主题；
 - Legacy JSON 只读适配：`tools/benchkit/adapters.py` + `console/catalog.py` 自动识别 `out/bench/*_hf.json` 与 `out/*/model/golden.json`（golden 仅正确性、paged decode_only、continuous 全 timing 推导标注），支持来源/类型过滤、Cases 明细与 token 级正确性对比；`logits.npz` 仅显示文件大小不加载。
+- Schema v2（`tools/benchkit/spec.py`）：RunRecord 记录工作量形态（scenario/并发/长度/共享前缀/cache_state）、注意力后端、KV Cache 管理与容量、显存预算/headroom、调度器模式/策略、并行方式、模型/KV 量化、CUDA Graph、实验 `experiment_id/case_id/sweep_axis`；内置 `interactive / long_context / concurrency_sweep / prefix_cache` profile；服务端新增 `/api/engine`、`/stats` 扩展、`--sched-policy`、请求级 `cached_prompt_tokens`；指标新增 p95、prompt/prefill 吞吐、KV 峰值利用率、显存 headroom、冷/热前缀 TTFT。控制台 Runs/Compare 按引擎组件分组筛选与差异展示，并在工作负载/模型不一致时给出公平性提示。详见 [docs/bench-engine-dimensions-plan.zh-CN.md](docs/bench-engine-dimensions-plan.zh-CN.md)。
 
 ```bash
 uv pip install -e ".[dev]" --torch-backend=cu128   # 已包含 aiohttp
@@ -377,6 +379,10 @@ python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
     --baseline latest --append-log --log-stage 6 --log-note "P3 smoke"
 python -m tools.benchkit.runner --profile matrix --bench-dir out/bench
 python -m tools.benchkit.runner --profile offline --mode offline
+python -m tools.benchkit.runner --profile interactive --append-log --log-stage 6
+python -m tools.benchkit.runner --profile long_context --append-log --log-stage 6
+python -m tools.benchkit.runner --profile concurrency_sweep --append-log --log-stage 6
+python -m tools.benchkit.runner --profile prefix_cache --append-log --log-stage 6
 python -m tools.benchkit.compare --bench-dir out/bench --baseline latest --candidate <run_id>
 
 # CPU 单测（假 SSE 服务端 / 假后端 / 小模型）
@@ -387,8 +393,8 @@ pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
        tests/test_server_stats.py tests/test_bench_profiles.py \
        tests/test_bench_datasets.py tests/test_bench_server_ctl.py \
        tests/test_bench_compare.py tests/test_bench_offline.py \
-       tests/test_bench_runner.py tests/test_console_api.py \
-       tests/test_console_adapters.py -q
+       tests/test_bench_runner.py tests/test_bench_spec.py \
+       tests/test_console_api.py tests/test_console_adapters.py -q
 ```
 
 ## 采样语义（后续所有阶段复用）
@@ -425,7 +431,7 @@ scripts/
 docs/
   bench-console-plan.zh-CN.md # Bench 闭环与 Web 控制台方案
 tools/
-  benchkit/              # Bench 闭环：schema / client / datasets / aggregate / store / sampler / profiles / server_ctl / runner / compare / offline
+  benchkit/              # Bench 闭环：schema / spec / client / datasets / aggregate / store / sampler / profiles / server_ctl / runner / compare / offline / adapters
   reference_hf.py        # 黄金基线：greedy 生成 + logits
   compare.py             # 与基线对比（token 精确 / logits 容差）
   bench.py               # TTFT / ITL / 吞吐 / 峰值显存
@@ -470,7 +476,8 @@ tests/
   test_metrics_stats.py  # P2 调度器统计快照 / Prometheus 导出（CPU）
   test_scheduler_stats.py # P2 Scheduler 埋点 / 前缀命中 / usage 回调（CPU）
   test_server_stats.py   # P2 /stats /metrics / 流与非流式 usage（CPU）
-  test_bench_profiles.py # P3 profile 加载与矩阵展开（CPU）
+  test_bench_profiles.py # P3/P4 profile 加载与矩阵/场景展开（CPU）
+  test_bench_spec.py     # Schema v2 工作负载/引擎组件 spec 校验（CPU）
   test_bench_datasets.py # P3 文本/共享前缀/token/tokenizer 精确 prompt（CPU）
   test_bench_server_ctl.py # P3 服务子进程启停与健康检查（CPU）
   test_bench_compare.py  # P3 基线对比与回归退出码（CPU）
@@ -479,7 +486,7 @@ tests/
   test_console_api.py    # P4 控制台 API / 静态资源 / 前端 DOM 与语法（CPU）
   test_console_adapters.py # P4 legacy JSON 只读适配与正确性对比（CPU）
 console/
-  server.py              # P4 只读 FastAPI 后端
+  server.py              # P4 只读 FastAPI 后端（v2 维度筛选 + 组件差异）
   catalog.py             # P4 统一 Catalog（bench store + legacy JSON）
   static/                # P4 单页前端（index.html / app.js / styles.css）
   fake_openai_server.py  # 测试用假 OpenAI 兼容服务

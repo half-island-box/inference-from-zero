@@ -20,6 +20,8 @@ class FakeServerState:
         status: int = 500,
         usage: dict[str, int] | None = None,
         stats: dict[str, Any] | None = None,
+        engine_info: dict[str, Any] | None = None,
+        environment: dict[str, Any] | None = None,
     ) -> None:
         self.mode = mode
         self.tokens = tokens
@@ -27,6 +29,8 @@ class FakeServerState:
         self.status = status
         self.usage = usage
         self.stats = stats
+        self.engine_info = engine_info
+        self.environment = environment
         self.hits = 0
         self.active = 0
         self.max_active = 0
@@ -52,7 +56,21 @@ def _make_handler(state: FakeServerState) -> type[BaseHTTPRequestHandler]:
             return
 
         def do_GET(self) -> None:  # noqa: N802
-            if self.path.split("?")[0] == "/stats" and state.stats is not None:
+            path = self.path.split("?")[0]
+            if path == "/api/engine" and state.engine_info is not None:
+                data = {
+                    "available": True,
+                    "engine": state.engine_info,
+                    "environment": state.environment or {},
+                }
+                encoded = json.dumps(data).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+                return
+            if path == "/stats" and state.stats is not None:
                 data = dict(state.stats)
                 data.setdefault("available", True)
                 encoded = json.dumps(data).encode("utf-8")

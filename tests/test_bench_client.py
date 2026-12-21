@@ -109,3 +109,18 @@ def test_concurrency_is_limited_and_warmup_excluded() -> None:
     assert all(record.ok for record in output.requests)
     assert server.hits == 6
     assert server.max_active == 2
+
+
+def test_stream_cached_tokens_from_usage() -> None:
+    usage = {
+        "prompt_tokens": 20,
+        "completion_tokens": 2,
+        "cached_prompt_tokens": 12,
+    }
+    with fake_openai_server(tokens=("A", "B"), usage=usage) as server:
+        output = run_requests(_cfg(server.base_url, num_requests=1, concurrency=1))
+    record = output.requests[0]
+    assert record.input_tokens == 20
+    assert record.output_tokens == 2
+    assert record.cached_tokens == 12
+    assert record.cache_phase == "none"

@@ -156,6 +156,7 @@ def run_offline_requests(
                 input_tokens=len(state.input_ids),
                 finish_reason=state.stop_reason,
                 error=None if ok else f"stop_reason={state.stop_reason}",
+                cached_tokens=state.cached_tokens,
             )
         )
     wall_time_s = max((record.end_s for record in records), default=0.0)

@@ -26,7 +26,7 @@ class ConsoleCatalog:
         return (self.store_dir / "runs.sqlite3").exists()
 
     def _store(self) -> RunStore:
-        return RunStore(self.store_dir)
+        return RunStore(self.store_dir, readonly=True)
 
     @staticmethod
     def _augment_store_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -43,6 +43,66 @@ class ConsoleCatalog:
         }
         return item
 
+    @staticmethod
+    def _matches_legacy_filters(item: dict[str, Any], filters: dict[str, Any]) -> bool:
+        exact_keys = (
+            "model",
+            "label",
+            "mode",
+            "commit",
+            "kind",
+            "experiment_id",
+            "scenario",
+            "concurrency",
+            "input_len",
+            "output_len",
+            "cache_state",
+            "attention_backend",
+            "kv_management",
+            "prefix_cache_type",
+            "scheduler_mode",
+            "scheduler_policy",
+            "parallelism_type",
+            "model_quant",
+            "kv_quant",
+            "page_size",
+            "memory_ratio",
+            "num_pages",
+            "token_capacity",
+        )
+        field_map = {"commit": "git_commit", "kind": "artifact_kind"}
+        for key in exact_keys:
+            filter_value = filters.get(key)
+            if filter_value is None:
+                continue
+            item_value = item.get(field_map.get(key, key))
+            if item_value != filter_value:
+                return False
+        cuda_filter = filters.get("cuda_graph_enabled")
+        if cuda_filter is not None:
+            item_cuda = item.get("cuda_graph_enabled")
+            normalized = int(bool(item_cuda)) if item_cuda is not None else None
+            if normalized != int(bool(cuda_filter)):
+                return False
+        for field, min_key, max_key in (
+            ("concurrency", "concurrency_min", "concurrency_max"),
+            ("input_len", "input_len_min", "input_len_max"),
+            ("memory_ratio", "memory_ratio_min", "memory_ratio_max"),
+        ):
+            value = item.get(field)
+            minimum = filters.get(min_key)
+            maximum = filters.get(max_key)
+            if minimum is not None:
+                if not isinstance(value, (int, float)) or value < minimum:
+                    return False
+            if maximum is not None:
+                if not isinstance(value, (int, float)) or value > maximum:
+                    return False
+        tag = filters.get("tag")
+        if tag is not None and tag not in (item.get("tags") or []):
+            return False
+        return True
+
     def _legacy_artifacts(self) -> list[dict[str, Any]]:
         return scan_legacy_artifacts(self.root, cache=self._legacy_cache)
 
@@ -56,18 +116,102 @@ class ConsoleCatalog:
         tag: str | None = None,
         source: str | None = None,
         kind: str | None = None,
+        experiment_id: str | None = None,
+        scenario: str | None = None,
+        concurrency: int | None = None,
+        concurrency_min: int | None = None,
+        concurrency_max: int | None = None,
+        input_len: int | None = None,
+        input_len_min: int | None = None,
+        input_len_max: int | None = None,
+        output_len: int | None = None,
+        cache_state: str | None = None,
+        attention_backend: str | None = None,
+        kv_management: str | None = None,
+        prefix_cache_type: str | None = None,
+        scheduler_mode: str | None = None,
+        scheduler_policy: str | None = None,
+        parallelism_type: str | None = None,
+        model_quant: str | None = None,
+        kv_quant: str | None = None,
+        cuda_graph_enabled: bool | None = None,
+        page_size: int | None = None,
+        memory_ratio: float | None = None,
+        memory_ratio_min: float | None = None,
+        memory_ratio_max: float | None = None,
+        num_pages: int | None = None,
+        token_capacity: int | None = None,
         limit: int | None = 200,
     ) -> list[dict[str, Any]]:
+        filters: dict[str, Any] = {
+            "model": model,
+            "label": label,
+            "mode": mode,
+            "commit": commit,
+            "tag": tag,
+            "kind": kind,
+            "experiment_id": experiment_id,
+            "scenario": scenario,
+            "concurrency": concurrency,
+            "concurrency_min": concurrency_min,
+            "concurrency_max": concurrency_max,
+            "input_len": input_len,
+            "input_len_min": input_len_min,
+            "input_len_max": input_len_max,
+            "output_len": output_len,
+            "cache_state": cache_state,
+            "attention_backend": attention_backend,
+            "kv_management": kv_management,
+            "prefix_cache_type": prefix_cache_type,
+            "scheduler_mode": scheduler_mode,
+            "scheduler_policy": scheduler_policy,
+            "parallelism_type": parallelism_type,
+            "model_quant": model_quant,
+            "kv_quant": kv_quant,
+            "cuda_graph_enabled": cuda_graph_enabled,
+            "page_size": page_size,
+            "memory_ratio": memory_ratio,
+            "memory_ratio_min": memory_ratio_min,
+            "memory_ratio_max": memory_ratio_max,
+            "num_pages": num_pages,
+            "token_capacity": token_capacity,
+        }
         rows: list[dict[str, Any]] = []
         if source in (None, "bench_store") and self.has_store:
-            for row in self._store().list_runs(
+            store_rows = self._store().list_runs(
                 model=model,
                 label=label,
                 mode=mode,
                 git_commit=commit,
                 tag=tag,
+                experiment_id=experiment_id,
+                scenario=scenario,
+                concurrency=concurrency,
+                concurrency_min=concurrency_min,
+                concurrency_max=concurrency_max,
+                input_len=input_len,
+                input_len_min=input_len_min,
+                input_len_max=input_len_max,
+                output_len=output_len,
+                cache_state=cache_state,
+                attention_backend=attention_backend,
+                kv_management=kv_management,
+                prefix_cache_type=prefix_cache_type,
+                scheduler_mode=scheduler_mode,
+                scheduler_policy=scheduler_policy,
+                parallelism_type=parallelism_type,
+                model_quant=model_quant,
+                kv_quant=kv_quant,
+                cuda_graph_enabled=cuda_graph_enabled,
+                page_size=page_size,
+                memory_ratio=memory_ratio,
+                memory_ratio_min=memory_ratio_min,
+                memory_ratio_max=memory_ratio_max,
+                num_pages=num_pages,
+                token_capacity=token_capacity,
                 limit=None,
-            ):
+            )
+            for row in store_rows:
                 item = self._augment_store_row(row)
                 if kind is not None and item.get("artifact_kind") != kind:
                     continue
@@ -75,17 +219,7 @@ class ConsoleCatalog:
         if source in (None, "legacy_json"):
             for artifact in self._legacy_artifacts():
                 item = artifact_to_list_row(artifact)
-                if kind is not None and item.get("artifact_kind") != kind:
-                    continue
-                if model is not None and item.get("model") != model:
-                    continue
-                if label is not None and item.get("label") != label:
-                    continue
-                if mode is not None and item.get("mode") != mode:
-                    continue
-                if commit is not None and item.get("git_commit") != commit:
-                    continue
-                if tag is not None and tag not in (item.get("tags") or []):
+                if not self._matches_legacy_filters(item, filters):
                     continue
                 rows.append(item)
         rows.sort(

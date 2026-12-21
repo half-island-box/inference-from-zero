@@ -39,6 +39,7 @@ def _run_scheduler(args: ServerArgs, ack_queue: mp.Queue) -> None:
                 memory_ratio=args.memory_ratio,
                 cache_type=args.cache_type,
                 attention_backend=args.attention_backend,
+                sched_policy=args.sched_policy,
                 retain_states=False,
             )
             io = SchedulerIO(

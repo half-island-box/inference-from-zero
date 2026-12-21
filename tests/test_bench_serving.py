@@ -115,6 +115,12 @@ def test_record_and_append_log_end_to_end(tmp_path) -> None:  # type: ignore[no-
     assert record.config["concurrency"] == 2
     assert len(record.requests) == 2
     assert record.summary.output_tokens == 6
+    assert record.schema_version == 2
+    assert record.workload["scenario"] == "custom"
+    assert record.workload["concurrency"] == 2
+    assert record.engine["model"]["id"] == "Qwen/Qwen3-0.6B"
+    assert record.engine["parallelism"]["type"] == "single"
+    assert record.environment["torch_version"]
 
     log_text = log_path.read_text(encoding="utf-8")
     assert "服务化压测" in log_text

@@ -130,6 +130,10 @@ def test_scan_continuous_full_timing(tmp_path: Path) -> None:
     assert artifact["config"]["source_path"] == "continuous/Qwen__M/golden.json"
     assert artifact["config"]["sampling"]["max_tokens"] == 3
     assert artifact["config"]["logits_size_bytes"] == 12
+    assert artifact["workload"]["scenario"] == "custom"
+    assert artifact["engine"]["model"]["id"] == "Qwen/Qwen3-0.6B"
+    assert artifact["engine"]["model"]["dtype"] == "unknown"
+    assert artifact["environment"]["torch_version"]
 
     requests = artifact["requests"]
     assert [r["input_tokens"] for r in requests] == [3, 2]
@@ -261,6 +265,20 @@ def test_compare_cases_and_artifacts(tmp_path: Path) -> None:
     assert result["compatible"] is True
     dims = result["dimension_diff"]
     assert set(dims) == {"model", "label", "mode", "source", "artifact_kind"}
+    groups = {group["group"]: group for group in result["component_diff"]}
+    assert {
+        "workload",
+        "model",
+        "attention",
+        "kv_cache",
+        "scheduler",
+        "parallelism",
+        "cuda_graph",
+        "harness",
+    } <= set(groups)
+    label_items = {item["key"]: item for item in groups["harness"]["items"]}
+    assert label_items["label"]["same"] is False
+    assert result["fairness_warning"] is None
     assert dims["model"] == {
         "baseline": "Qwen/Qwen3-0.6B",
         "candidate": "Qwen/Qwen3-0.6B",

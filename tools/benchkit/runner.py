@@ -1,28 +1,42 @@
-"""统一压测入口（P3）：profile 展开、服务启停、执行、落库与基线对比。"""
+"""统一压测入口（schema v2）：profile 展开、服务启停、执行、落库与基线对比。"""
 
 from __future__ import annotations
 
 import argparse
 import datetime
 import importlib.metadata
+import json
+import re
 import sys
+import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 from tools.benchkit import aggregate, compare, datasets, offline
 from tools.benchkit.profiles import Profile, available_profiles, load_profile
 from tools.benchkit.sampler import StatsSampler, peak_memory_gb
-from tools.benchkit.schema import (
-    RunMeta,
-    RunRecord,
-    format_utc,
-    make_run_id,
-    utc_now,
-)
+from tools.benchkit.schema import RunMeta, RunRecord, format_utc, make_run_id, utc_now
 from tools.benchkit.server_ctl import (
+    SERVER_ARG_FLAGS,
     ServerController,
     base_url_from_config,
     build_server_command,
+)
+from tools.benchkit.spec import (
+    ARRIVAL_PATTERNS,
+    CACHE_STATES,
+    KV_QUANT_METHODS,
+    MODEL_QUANT_METHODS,
+    PARALLELISM_TYPES,
+    SCHEDULER_POLICIES,
+    WORKLOAD_SCENARIOS,
+    build_engine_spec_dict,
+    build_environment_spec,
+    build_workload_spec_dict,
+    ensure_supported_engine_features,
+    validate_specs,
 )
 from tools.benchkit.store import RunStore
 from tools.logbook import git_commit, gpu_env, insert_log_entry
@@ -41,6 +55,22 @@ _OFFLINE_ENGINE_KEYS = {
     "cache_type",
     "attention_backend",
     "sched_policy",
+}
+_ENGINE_SPEC_ONLY_KEYS = {
+    "parallelism",
+    "model_quantization",
+    "kv_cache_quantization",
+    "kv_quantization",
+    "cuda_graph",
+}
+_SERVING_ONLY_KEYS = {
+    "port",
+    "host",
+    "stats_interval",
+    "startup_timeout",
+    "silent_output",
+    "log_level",
+    "num_tokenizer",
 }
 
 
@@ -62,6 +92,11 @@ def _package_version(name: str) -> str:
         return "unknown"
 
 
+def _slug(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", str(value).strip().lower())
+    return cleaned.strip("-") or "run"
+
+
 def _short_id_params(
     params: dict[str, Any],
     sweep_keys: list[str],
@@ -74,11 +109,12 @@ def _short_id_params(
         "output_len": "out",
         "num_requests": "n",
         "shared_prefix": "sp",
+        "shared_prefix_len": "sp",
         "seed": "seed",
     }
     result: dict[str, Any] = {}
     for key, alias in short.items():
-        if key in params and params[key] is not None:
+        if key in params and params[key] is not None and alias not in result:
             result[alias] = params[key]
     for key in sweep_keys:
         if key not in short and key in params:
@@ -86,6 +122,29 @@ def _short_id_params(
     if repeats > 1:
         result["r"] = repeat_index
     return result
+
+
+def _case_id(params: dict[str, Any], sweep_keys: list[str], repeat_index: int, repeats: int) -> str:
+    if sweep_keys:
+        parts = [f"{key}_{_slug(str(params.get(key)))}" for key in sweep_keys]
+        case = "-".join(parts)
+    else:
+        case = (
+            f"c{params.get('concurrency')}-in{params.get('input_len')}"
+            f"-out{params.get('output_len')}-n{params.get('num_requests')}"
+        )
+    if repeats > 1:
+        case += f"-r{repeat_index}"
+    return case
+
+
+def _sweep_axis(params: dict[str, Any], sweep_keys: list[str]) -> dict[str, Any] | None:
+    if not sweep_keys:
+        return None
+    if len(sweep_keys) == 1:
+        key = sweep_keys[0]
+        return {"name": key, "value": params.get(key)}
+    return {"name": ",".join(sweep_keys), "value": {key: params.get(key) for key in sweep_keys}}
 
 
 def _unique_run_id(store: RunStore, base_id: str, used: set[str]) -> str:
@@ -122,6 +181,7 @@ def _base_meta_args(
         git_commit=commit,
         tags=list(tags),
         notes=notes,
+        source="bench_store",
     )
 
 
@@ -143,13 +203,17 @@ def _server_client_config(params: dict[str, Any], base_url: str, model: str) -> 
     )
 
 
-def _build_serving_prompts(
-    params: dict[str, Any],
-    tokenizer: Any,
-) -> list[str]:
+def _shared_prefix_len(params: dict[str, Any]) -> int:
+    value = params.get("shared_prefix_len")
+    if value is None:
+        value = params.get("shared_prefix", 0)
+    return int(value or 0)
+
+
+def _build_serving_prompts(params: dict[str, Any], tokenizer: Any) -> list[str]:
     input_len = int(params["input_len"])
     num_requests = int(params["num_requests"])
-    shared_prefix = int(params.get("shared_prefix", 0))
+    shared_prefix = _shared_prefix_len(params)
     seed = int(params.get("seed", 0))
     if bool(params.get("exact_input", False)):
         if tokenizer is None:
@@ -160,6 +224,59 @@ def _build_serving_prompts(
     return datasets.make_text_prompts(
         input_len, num_requests, shared_prefix=shared_prefix, seed=seed
     )
+
+
+def _assign_cache_phases(records: list[Any], scenario: str, cache_state: str) -> None:
+    ordered = sorted(records, key=lambda record: record.index)
+    if scenario != "prefix_cache":
+        for record in ordered:
+            record.cache_phase = "none"
+        return
+    if any(record.cached_tokens > 0 for record in ordered):
+        for record in ordered:
+            record.cache_phase = "warm" if record.cached_tokens > 0 else "cold"
+    elif cache_state == "cold":
+        for record in ordered:
+            record.cache_phase = "cold"
+    elif cache_state == "warm":
+        for record in ordered:
+            record.cache_phase = "warm"
+    else:
+        for index, record in enumerate(ordered):
+            record.cache_phase = "cold" if index == 0 else "warm"
+
+
+def _fetch_engine_info(
+    base_url: str, *, attempts: int = 5, timeout_s: float = 1.0, delay_s: float = 0.1
+) -> dict[str, Any] | None:
+    url = base_url.rstrip("/") + "/api/engine"
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(url, timeout=timeout_s) as response:
+                if response.status == 200:
+                    data = json.loads(response.read().decode("utf-8"))
+                    if (
+                        isinstance(data, dict)
+                        and data.get("available", True)
+                        and data.get("engine")
+                    ):
+                        return data
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+        except Exception:
+            pass
+        if attempt + 1 < attempts:
+            time.sleep(delay_s)
+    return None
+
+
+def _server_cli_config(engine_config: dict[str, Any]) -> dict[str, Any]:
+    allowed = set(SERVER_ARG_FLAGS) | _ENGINE_SPEC_ONLY_KEYS
+    unknown = set(engine_config) - allowed
+    if unknown:
+        raise ValueError(f"unknown engine config keys for serving: {sorted(unknown)}")
+    return {key: value for key, value in engine_config.items() if key in SERVER_ARG_FLAGS}
 
 
 def execute_serving_run(
@@ -179,6 +296,9 @@ def execute_serving_run(
     store: RunStore | None = None,
     launch_server: bool = False,
     server_log: str | None = None,
+    runtime_info: dict[str, Any] | None = None,
+    experiment_id: str | None = None,
+    case_id: str | None = None,
 ) -> RunRecord:
     from tools.benchkit.client import run_requests
 
@@ -199,7 +319,26 @@ def execute_serving_run(
         if sampler is not None:
             server_stats = sampler.stop()
 
+    scenario = str(params.get("scenario") or "custom")
+    cache_state = str(params.get("cache_state") or "none")
+    _assign_cache_phases(output.requests, scenario, cache_state)
+
+    if runtime_info is None:
+        runtime_info = _fetch_engine_info(base_url, attempts=1)
+    engine_spec = build_engine_spec_dict(server_config, runtime=runtime_info)
+    ensure_supported_engine_features(engine_spec)
+    workload_spec = build_workload_spec_dict(
+        params, sweep_axis=_sweep_axis(params, sweep_keys or [])
+    )
+    workload_spec, engine_spec = validate_specs(workload_spec, engine_spec)
+    environment = build_environment_spec(
+        runtime=runtime_info,
+        samples=server_stats,
+        device=str(server_config.get("device") or ""),
+    )
+
     summary = aggregate.summarize(output.requests, output.wall_time_s, slo_ms=slo)
+    summary = aggregate.enrich_summary_with_stats(summary, server_stats)
     peak_mem = peak_memory_gb(server_stats)
     if peak_mem is not None:
         summary.peak_memory_gb = peak_mem
@@ -231,7 +370,10 @@ def execute_serving_run(
         "stream": bool(params.get("stream", True)),
         "warmup": int(params.get("warmup", 0)),
         "seed": int(params.get("seed", 0)),
-        "shared_prefix": int(params.get("shared_prefix", 0)),
+        "shared_prefix": _shared_prefix_len(params),
+        "shared_prefix_len": _shared_prefix_len(params),
+        "scenario": scenario,
+        "cache_state": cache_state,
         "exact_input": bool(params.get("exact_input", False)),
         "slo_ms": slo,
         "sample_interval_s": sample_interval,
@@ -247,6 +389,11 @@ def execute_serving_run(
         summary=summary,
         requests=list(output.requests),
         server_stats=server_stats,
+        experiment_id=experiment_id,
+        case_id=case_id or _case_id(params, sweep_keys or [], repeat_index, repeats),
+        workload=workload_spec,
+        engine=engine_spec,
+        environment=environment,
     )
     store.save(record)
     return record
@@ -257,10 +404,16 @@ def build_offline_config(
     params: dict[str, Any],
 ) -> offline.OfflineConfig:
     merged = dict(engine_config)
+    for spec_key in _ENGINE_SPEC_ONLY_KEYS:
+        merged.pop(spec_key, None)
     if "attn" in merged and "attention_backend" not in merged:
         merged["attention_backend"] = merged.pop("attn")
     if "max_running_requests" in merged and "max_running_req" not in merged:
         merged["max_running_req"] = merged.pop("max_running_requests")
+    if "scheduler_policy" in merged and "sched_policy" not in merged:
+        merged["sched_policy"] = merged.pop("scheduler_policy")
+    if "max_seq_len_override" in merged and "max_seq_len" not in merged:
+        merged["max_seq_len"] = merged.pop("max_seq_len_override")
     unknown = set(merged) - _OFFLINE_ENGINE_KEYS
     if unknown:
         raise ValueError(f"unknown offline config keys: {sorted(unknown)}")
@@ -270,11 +423,78 @@ def build_offline_config(
         input_len=int(params["input_len"]),
         output_len=int(params["output_len"]),
         warmup=int(params.get("warmup", 0)),
-        shared_prefix=int(params.get("shared_prefix", 0)),
+        shared_prefix=_shared_prefix_len(params),
         seed=int(params.get("seed", 0)),
         slo_ms=_normalize_slo(params.get("slo")),
     )
     return offline.OfflineConfig(**kwargs)
+
+
+def _offline_engine_runtime(cfg: offline.OfflineConfig, llm: Any) -> dict[str, Any]:
+    try:
+        from minisgl.attention import describe_attention_backend
+
+        attn_info = describe_attention_backend(llm.engine.attn_backend)
+    except Exception:
+        attn_info = {
+            "backend": "unknown",
+            "prefill_backend": "unknown",
+            "decode_backend": "unknown",
+        }
+    dtype_name = str(getattr(llm.engine, "dtype", cfg.dtype)).replace("torch.", "")
+    page_size = int(getattr(llm.engine, "page_size", cfg.page_size))
+    num_pages = int(getattr(llm.engine, "num_pages", cfg.num_pages or 0))
+    scheduler = getattr(llm, "scheduler", None)
+    policy = str(getattr(scheduler, "sched_policy", cfg.sched_policy))
+    prefill_manager = getattr(scheduler, "prefill_manager", None)
+    max_extend = int(
+        getattr(prefill_manager, "max_extend_tokens", cfg.max_extend_tokens)
+        if prefill_manager is not None
+        else cfg.max_extend_tokens
+    )
+    return {
+        "model": {
+            "id": cfg.model,
+            "dtype": dtype_name,
+            "quantization": {"method": "none", "bits": None, "group_size": None},
+        },
+        "attention": {
+            **attn_info,
+            "page_size": page_size,
+            "extra": {},
+        },
+        "kv_cache": {
+            "management": "radix" if cfg.cache_type == "radix" else "paged",
+            "prefix_cache_type": cfg.cache_type,
+            "page_size": page_size,
+            "num_pages": num_pages,
+            "token_capacity": num_pages * page_size,
+            "num_pages_override": None,
+            "memory_ratio": cfg.memory_ratio,
+            "gpu_memory_utilization": cfg.memory_ratio,
+            "quantization": {"method": "none", "bits": None},
+        },
+        "scheduler": {
+            "mode": "continuous_batching",
+            "policy": policy,
+            "chunked_prefill": max_extend > 0,
+            "max_extend_tokens": max_extend,
+            "max_running_req": int(getattr(llm.engine, "max_running_req", cfg.max_running_req)),
+            "pd_separation": {"enabled": False},
+        },
+        "parallelism": {
+            "type": "single",
+            "tp_size": 1,
+            "dp_size": 1,
+            "pp_size": 1,
+            "world_size": 1,
+        },
+        "cuda_graph": {
+            "enabled": False,
+            "captured_batch_sizes": [],
+            "max_capture_batch_size": None,
+        },
+    }
 
 
 def execute_offline_run(
@@ -291,16 +511,35 @@ def execute_offline_run(
     sweep_keys: list[str] | None = None,
     llm: Any = None,
     store: RunStore | None = None,
+    experiment_id: str | None = None,
+    case_id: str | None = None,
 ) -> RunRecord:
     store = store or RunStore(bench_dir)
+    engine_for_spec = build_engine_spec_dict(engine_config)
+    ensure_supported_engine_features(engine_for_spec)
     cfg = build_offline_config(engine_config, params)
     if llm is None:
         llm = offline.build_llm(cfg)
     output = offline.run_offline_requests(llm, cfg)
+    scenario = str(params.get("scenario") or "custom")
+    cache_state = str(params.get("cache_state") or "none")
+    _assign_cache_phases(output.requests, scenario, cache_state)
     summary = aggregate.summarize(output.requests, output.wall_time_s, slo_ms=cfg.slo_ms)
     peak_mem = offline.offline_peak_memory_gb(llm)
     if peak_mem is not None:
         summary.peak_memory_gb = peak_mem
+        memory = dict(summary.memory)
+        memory.setdefault("torch_peak_allocated_gb", peak_mem)
+        summary.memory = memory
+
+    workload_spec = build_workload_spec_dict(
+        params, sweep_axis=_sweep_axis(params, sweep_keys or [])
+    )
+    runtime_engine = _offline_engine_runtime(cfg, llm)
+    engine_spec = build_engine_spec_dict(engine_config, runtime={"engine": runtime_engine})
+    ensure_supported_engine_features(engine_spec)
+    workload_spec, engine_spec = validate_specs(workload_spec, engine_spec)
+    environment = build_environment_spec(device=cfg.device)
 
     id_params = _short_id_params(
         params, sweep_keys or [], repeat_index=repeat_index, repeats=repeats
@@ -328,6 +567,8 @@ def execute_offline_run(
         "warmup": cfg.warmup,
         "seed": cfg.seed,
         "shared_prefix": cfg.shared_prefix,
+        "scenario": scenario,
+        "cache_state": cache_state,
         "slo_ms": cfg.slo_ms,
         "repeats": repeats,
         "repeat_index": repeat_index,
@@ -338,6 +579,11 @@ def execute_offline_run(
         summary=summary,
         requests=list(output.requests),
         server_stats=[],
+        experiment_id=experiment_id,
+        case_id=case_id or _case_id(params, sweep_keys or [], repeat_index, repeats),
+        workload=workload_spec,
+        engine=engine_spec,
+        environment=environment,
     )
     store.save(record)
     return record
@@ -353,8 +599,9 @@ def format_run_summary(record: RunRecord) -> str:
     summary = record.summary
     parts = [
         f"run_id={record.meta.run_id}",
+        f"scenario={record.workload.get('scenario', 'custom')}",
         f"ok={summary.ok} failed={summary.failed}",
-        f"TTFT p50={summary.ttft_ms.get('p50', 0):.1f}ms p99={summary.ttft_ms.get('p99', 0):.1f}ms",
+        f"TTFT p50={summary.ttft_ms.get('p50', 0):.1f}ms p95={summary.ttft_ms.get('p95', 0):.1f}ms p99={summary.ttft_ms.get('p99', 0):.1f}ms",
         f"ITL p50={summary.itl_ms.get('p50', 0):.1f}ms p99={summary.itl_ms.get('p99', 0):.1f}ms",
         f"tput={summary.output_throughput_tok_s:.1f} tok/s",
         f"steady={_format_value(summary.steady_state_output_throughput_tok_s)} tok/s",
@@ -386,16 +633,18 @@ def format_log_entry(
         f"- commit: `{git_commit()}`",
         f"- 环境: {gpu_env(meta, str(record.config.get('device') or 'unknown'))}",
         f"- run_id: `{record.meta.run_id}`",
-        f"- 配置: mode={record.meta.mode} profile={profile_name} "
-        f"reqs={params.get('num_requests')} concurrency={params.get('concurrency', '-')} "
+        f"- experiment_id: `{record.experiment_id}` case_id: `{record.case_id}`",
+        f"- 配置: mode={record.meta.mode} scenario={record.workload.get('scenario', 'custom')} "
+        f"profile={profile_name} reqs={params.get('num_requests')} "
+        f"concurrency={params.get('concurrency', '-')} "
         f"input={params.get('input_len')} output={params.get('output_len')} "
-        f"warmup={params.get('warmup', 0)} "
-        f"slo={params.get('slo')}",
+        f"warmup={params.get('warmup', 0)} slo={params.get('slo')}",
         f"- 结果: ok={summary.ok} failed={summary.failed} "
-        f"TTFT p50={summary.ttft_ms.get('p50', 0):.1f}ms p99={summary.ttft_ms.get('p99', 0):.1f}ms "
+        f"TTFT p50={summary.ttft_ms.get('p50', 0):.1f}ms p95={summary.ttft_ms.get('p95', 0):.1f}ms p99={summary.ttft_ms.get('p99', 0):.1f}ms "
         f"ITL p50={summary.itl_ms.get('p50', 0):.1f}ms p99={summary.itl_ms.get('p99', 0):.1f}ms "
         f"TPOT p50={summary.tpot_ms.get('p50', 0):.1f}ms E2EL p50={summary.e2el_ms.get('p50', 0):.1f}ms "
-        f"吞吐={summary.output_throughput_tok_s:.1f} tok/s "
+        f"输出吞吐={summary.output_throughput_tok_s:.1f} tok/s "
+        f"prompt吞吐={summary.prompt_throughput_tok_s:.1f} tok/s "
         f"steady={_format_value(summary.steady_state_output_throughput_tok_s)} tok/s "
         f"peak_mem={_format_value(summary.peak_memory_gb)} GB",
     ]
@@ -404,6 +653,8 @@ def format_log_entry(
             f"- goodput: slo_attainment={summary.goodput.get('slo_attainment', 0.0):.3f} "
             f"good_requests={summary.goodput.get('good_requests', 0)}"
         )
+    if summary.prefix_cache:
+        lines.append(f"- prefix_cache: {summary.prefix_cache}")
     if compare_result is not None:
         status = "PASS" if compare_result.passed else "FAIL"
         lines.append(
@@ -416,56 +667,6 @@ def format_log_entry(
             lines.append(f"- 首个错误: `{first_error}`")
     lines += ["", f"- 结论 / 下一步: {log_note}", ""]
     return "\n".join(lines)
-
-
-def _derive_offline_config(profile: Profile) -> dict[str, Any]:
-    if profile.offline:
-        return dict(profile.offline)
-    server = profile.server
-    derived: dict[str, Any] = {}
-    for key in (
-        "model",
-        "model_source",
-        "device",
-        "dtype",
-        "page_size",
-        "cache_type",
-        "attention_backend",
-        "max_extend_tokens",
-        "max_seq_len",
-        "memory_ratio",
-        "num_pages",
-    ):
-        if key in server:
-            derived[key] = server[key]
-    if "max_running_requests" in server:
-        derived["max_running_req"] = server["max_running_requests"]
-    return derived
-
-
-def _derive_serving_config(profile: Profile) -> dict[str, Any]:
-    if profile.server:
-        return dict(profile.server)
-    opts = profile.offline
-    derived: dict[str, Any] = {}
-    for key in (
-        "model",
-        "model_source",
-        "device",
-        "dtype",
-        "page_size",
-        "cache_type",
-        "attention_backend",
-        "max_extend_tokens",
-        "num_pages",
-    ):
-        if key in opts:
-            derived[key] = opts[key]
-    if "max_running_req" in opts:
-        derived["max_running_requests"] = opts["max_running_req"]
-    derived.setdefault("port", 1919)
-    derived.setdefault("stats_interval", 0.2)
-    return derived
 
 
 def run_profile(
@@ -486,6 +687,7 @@ def run_profile(
     tokenizer: Any = None,
     llm: Any = None,
     printer: Any = print,
+    experiment_id: str | None = None,
 ) -> tuple[list[RunRecord], list[compare.CompareResult], int]:
     bench_dir = Path(bench_dir)
     store = RunStore(bench_dir)
@@ -497,7 +699,8 @@ def run_profile(
     tags = list(dict.fromkeys([*profile.tags, *(extra_tags or []), f"profile:{profile.name}"]))
     notes = "" if log_note == "待填" else log_note
     cases = profile.cases()
-    sweep_keys = [key for key, value in profile.bench.items() if isinstance(value, list)]
+    sweep_keys = [key for key, value in profile.workload.items() if isinstance(value, list)]
+    experiment_id = experiment_id or f"exp-{utc_now().strftime('%Y%m%dT%H%M%SZ')}-{_slug(label)}"
 
     records: list[RunRecord] = []
     comparisons: list[compare.CompareResult] = []
@@ -533,8 +736,10 @@ def run_profile(
 
     if profile.mode == "offline":
         offline_llm = llm
-        engine_config = dict(profile.offline)
+        engine_config = dict(profile.engine)
         if offline_llm is None:
+            base_engine_check = build_engine_spec_dict(engine_config)
+            ensure_supported_engine_features(base_engine_check)
             offline_llm = offline.build_llm(build_offline_config(engine_config, cases[0]))
         for params in cases:
             for repeat_index in range(repeats):
@@ -551,22 +756,27 @@ def run_profile(
                     sweep_keys=sweep_keys,
                     llm=offline_llm,
                     store=store,
+                    experiment_id=experiment_id,
+                    case_id=_case_id(params, sweep_keys, repeat_index, repeats),
                 )
                 records.append(record)
                 printer(f"[offline] {format_run_summary(record)}")
                 maybe_compare(record)
     else:
-        server_config = dict(profile.server)
+        server_config = dict(profile.engine)
         controller: ServerController | None = None
         server_log: str | None = None
         resolved_base_url = base_url
+        cli_config = _server_cli_config(server_config)
+        preflight_engine = build_engine_spec_dict(server_config)
+        ensure_supported_engine_features(preflight_engine)
         if resolved_base_url is None:
             resolved_base_url = base_url_from_config(server_config)
             stamp = utc_now().strftime("%Y%m%dT%H%M%SZ")
             log_file = bench_dir / "logs" / f"server-{stamp}-{profile.name}.log"
             server_log = str(log_file)
             controller = ServerController(
-                build_server_command(server_config),
+                build_server_command(cli_config),
                 base_url=resolved_base_url,
                 log_path=log_file,
                 startup_timeout=float(server_config.get("startup_timeout", 600.0)),
@@ -577,6 +787,9 @@ def run_profile(
             except Exception:
                 controller.stop()
                 raise
+        runtime_info = _fetch_engine_info(
+            resolved_base_url, attempts=5 if controller is not None else 1
+        )
         try:
             if tokenizer is None and any(bool(p.get("exact_input", False)) for p in cases):
                 from minisgl.utils import load_tokenizer
@@ -603,6 +816,9 @@ def run_profile(
                         store=store,
                         launch_server=controller is not None,
                         server_log=server_log,
+                        runtime_info=runtime_info,
+                        experiment_id=experiment_id,
+                        case_id=_case_id(params, sweep_keys, repeat_index, repeats),
                     )
                     records.append(record)
                     printer(f"[serving] {format_run_summary(record)}")
@@ -632,38 +848,51 @@ def _apply_cli_overrides(profile: Profile, args: argparse.Namespace, mode: str) 
     if mode != profile.mode:
         profile.mode = mode
         if mode == "offline":
-            profile.offline = _derive_offline_config(profile)
-            profile.server = {}
+            if "max_running_requests" in profile.engine and "max_running_req" not in profile.engine:
+                profile.engine["max_running_req"] = profile.engine.pop("max_running_requests")
+            for key in _SERVING_ONLY_KEYS:
+                profile.engine.pop(key, None)
         else:
-            profile.server = _derive_serving_config(profile)
-            profile.offline = {}
+            if "max_running_req" in profile.engine and "max_running_requests" not in profile.engine:
+                profile.engine["max_running_requests"] = profile.engine.pop("max_running_req")
+            profile.engine.setdefault("port", 1919)
+            profile.engine.setdefault("stats_interval", 0.2)
 
-    bench_overrides: dict[str, Any] = {}
+    workload_overrides: dict[str, Any] = {}
     if args.num_requests is not None:
-        bench_overrides["num_requests"] = args.num_requests
+        workload_overrides["num_requests"] = args.num_requests
     if args.concurrency is not None:
-        bench_overrides["concurrency"] = _parse_int_or_list(args.concurrency)
+        workload_overrides["concurrency"] = _parse_int_or_list(args.concurrency)
     if args.input_len is not None:
-        bench_overrides["input_len"] = _parse_int_or_list(args.input_len)
+        workload_overrides["input_len"] = _parse_int_or_list(args.input_len)
     if args.output_len is not None:
-        bench_overrides["output_len"] = _parse_int_or_list(args.output_len)
+        workload_overrides["output_len"] = _parse_int_or_list(args.output_len)
     if args.warmup is not None:
-        bench_overrides["warmup"] = args.warmup
+        workload_overrides["warmup"] = args.warmup
     if args.seed is not None:
-        bench_overrides["seed"] = args.seed
+        workload_overrides["seed"] = args.seed
     if args.shared_prefix is not None:
-        bench_overrides["shared_prefix"] = args.shared_prefix
+        workload_overrides["shared_prefix_len"] = args.shared_prefix
+        profile.workload.pop("shared_prefix", None)
     if args.slo is not None:
-        bench_overrides["slo"] = _normalize_slo(args.slo)
+        workload_overrides["slo"] = _normalize_slo(args.slo)
     if args.sample_interval is not None:
-        bench_overrides["sample_interval"] = args.sample_interval
+        workload_overrides["sample_interval"] = args.sample_interval
     if args.exact_input is not None:
-        bench_overrides["exact_input"] = args.exact_input
+        workload_overrides["exact_input"] = args.exact_input
     if args.timeout is not None:
-        bench_overrides["timeout_s"] = args.timeout
-    profile.bench.update(bench_overrides)
+        workload_overrides["timeout_s"] = args.timeout
+    if args.scenario is not None:
+        workload_overrides["scenario"] = args.scenario
+    if args.cache_state is not None:
+        workload_overrides["cache_state"] = args.cache_state
+    if args.arrival_pattern is not None:
+        workload_overrides["arrival_pattern"] = args.arrival_pattern
+    if args.requests_per_concurrency is not None:
+        workload_overrides["requests_per_concurrency"] = args.requests_per_concurrency
+    profile.workload.update(workload_overrides)
 
-    target = profile.server if mode == "serving" else profile.offline
+    target = profile.engine
     if args.model is not None:
         target["model"] = args.model
     if args.model_source is not None:
@@ -687,6 +916,18 @@ def _apply_cli_overrides(profile: Profile, args: argparse.Namespace, mode: str) 
         target["max_extend_tokens"] = args.max_extend_tokens
     if args.num_pages is not None:
         target["num_pages"] = args.num_pages
+    if args.sched_policy is not None:
+        target["sched_policy"] = args.sched_policy
+    if args.max_seq_len is not None:
+        target["max_seq_len"] = args.max_seq_len
+    if args.memory_ratio is not None:
+        target["memory_ratio"] = args.memory_ratio
+    if args.model_quantization is not None:
+        target["model_quantization"] = {"method": args.model_quantization}
+    if args.kv_quantization is not None:
+        target["kv_cache_quantization"] = {"method": args.kv_quantization}
+    if args.parallelism is not None:
+        target["parallelism"] = {"type": args.parallelism}
     if mode == "serving":
         if args.host is not None:
             target["host"] = args.host
@@ -704,6 +945,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--run-label", default=None)
     parser.add_argument("--tag", action="append", default=[])
     parser.add_argument("--repeats", type=int, default=None)
+    parser.add_argument("--experiment-id", default=None)
     parser.add_argument("--baseline", default=None, help="baseline run_id 或 latest")
     parser.add_argument("--latency-threshold", type=float, default=0.10)
     parser.add_argument("--throughput-threshold", type=float, default=0.10)
@@ -717,6 +959,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--attention-backend", "--attn", dest="attention_backend", default=None)
     parser.add_argument("--max-extend-tokens", type=int, default=None)
     parser.add_argument("--num-pages", type=int, default=None)
+    parser.add_argument("--max-seq-len", type=int, default=None)
+    parser.add_argument("--memory-ratio", type=float, default=None)
+    parser.add_argument(
+        "--sched-policy",
+        "--scheduler-policy",
+        dest="sched_policy",
+        choices=SCHEDULER_POLICIES[:-1],
+        default=None,
+    )
+    parser.add_argument("--model-quantization", choices=MODEL_QUANT_METHODS, default=None)
+    parser.add_argument("--kv-quantization", choices=KV_QUANT_METHODS, default=None)
+    parser.add_argument("--parallelism", choices=PARALLELISM_TYPES, default=None)
     parser.add_argument("--host", default=None)
     parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--num-requests", type=int, default=None)
@@ -726,6 +980,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--warmup", type=int, default=None)
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--shared-prefix", type=int, default=None)
+    parser.add_argument("--scenario", choices=WORKLOAD_SCENARIOS, default=None)
+    parser.add_argument("--cache-state", choices=CACHE_STATES, default=None)
+    parser.add_argument("--arrival-pattern", choices=ARRIVAL_PATTERNS, default=None)
+    parser.add_argument("--requests-per-concurrency", type=int, default=None)
     parser.add_argument("--exact-input", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--slo", default=None)
     parser.add_argument("--sample-interval", type=float, default=None)
@@ -761,6 +1019,7 @@ def main(argv: list[str] | None = None) -> int:
             log_path=args.log_path,
             log_stage=args.log_stage,
             log_note=args.log_note,
+            experiment_id=args.experiment_id,
         )
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)

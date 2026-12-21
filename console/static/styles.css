@@ -675,3 +675,18 @@ pre.json-block {
   line-height: 1.6;
   word-break: break-word;
 }
+
+.filters-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.filters-panel .filters {
+  margin-bottom: 0;
+}
+
+.notice.warning {
+  border-color: var(--status-warning);
+}

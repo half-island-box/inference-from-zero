@@ -30,6 +30,7 @@ class ServerArgs:
     attention_backend: str = "torch"
     max_extend_tokens: int = 8192
     cache_type: str = "naive"
+    sched_policy: str = "prefill_first"
 
     server_host: str = "127.0.0.1"
     server_port: int = 1919
@@ -128,6 +129,11 @@ def parse_args(argv: list[str] | None = None, run_shell: bool = False) -> tuple[
         default=8192,
     )
     parser.add_argument("--cache-type", choices=("naive", "radix"), default="naive")
+    parser.add_argument(
+        "--sched-policy",
+        choices=("prefill_first", "decode_first", "interleave"),
+        default="prefill_first",
+    )
     parser.add_argument("--host", dest="server_host", default="127.0.0.1")
     parser.add_argument("--port", dest="server_port", type=int, default=1919)
     parser.add_argument("--num-tokenizer", type=int, default=0)
@@ -156,6 +162,7 @@ def parse_args(argv: list[str] | None = None, run_shell: bool = False) -> tuple[
         attention_backend=parsed.attention_backend,
         max_extend_tokens=parsed.max_extend_tokens,
         cache_type=parsed.cache_type,
+        sched_policy=parsed.sched_policy,
         server_host=parsed.server_host,
         server_port=parsed.server_port,
         num_tokenizer=parsed.num_tokenizer,

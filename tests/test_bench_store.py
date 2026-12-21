@@ -166,3 +166,113 @@ def test_steady_state_persistence_and_legacy_migration(tmp_path: Path) -> None:
     assert restored is not None
     assert restored.summary.steady_state_output_throughput_tok_s == 42.5
     assert restored.summary.steady_state_tokens == 21.25
+
+
+def _v2_record(run_id: str, **dimensions) -> RunRecord:
+    workload = {
+        "scenario": dimensions.get("scenario", "interactive"),
+        "num_requests": 4,
+        "concurrency": dimensions.get("concurrency", 1),
+        "input_len": dimensions.get("input_len", 1024),
+        "output_len": 256,
+        "shared_prefix_len": 0,
+        "cache_state": "none",
+    }
+    engine = {
+        "model": {
+            "id": "Qwen/Qwen3-0.6B",
+            "dtype": "bfloat16",
+            "quantization": {"method": dimensions.get("model_quant", "none")},
+        },
+        "attention": {
+            "backend": dimensions.get("attention_backend", "fi"),
+            "prefill_backend": "fi",
+            "decode_backend": "fi",
+            "page_size": 16,
+        },
+        "kv_cache": {
+            "management": dimensions.get("kv_management", "radix"),
+            "prefix_cache_type": "radix",
+            "page_size": 16,
+            "num_pages": dimensions.get("num_pages", 100),
+            "token_capacity": 1600,
+            "memory_ratio": dimensions.get("memory_ratio", 0.9),
+            "quantization": {"method": "none"},
+        },
+        "scheduler": {
+            "mode": "continuous_batching",
+            "policy": dimensions.get("scheduler_policy", "prefill_first"),
+            "chunked_prefill": True,
+            "max_extend_tokens": 2048,
+            "max_running_req": 32,
+            "pd_separation": {"enabled": False},
+        },
+        "parallelism": {"type": "single", "tp_size": 1, "dp_size": 1, "pp_size": 1},
+        "cuda_graph": {
+            "enabled": dimensions.get("cuda_graph", False),
+            "captured_batch_sizes": [],
+            "max_capture_batch_size": None,
+        },
+    }
+    record = _make_record(run_id)
+    record.experiment_id = dimensions.get("experiment_id", "exp-1")
+    record.case_id = f"{run_id}-case"
+    record.workload = workload
+    record.engine = engine
+    record.environment = {"gpu_model": "RTX 3090", "gpu_count": 1}
+    return record
+
+
+def test_v2_dimensions_save_get_and_filters(tmp_path: Path) -> None:
+    store = RunStore(tmp_path)
+    store.save(
+        _v2_record(
+            "run-a",
+            scenario="interactive",
+            concurrency=1,
+            attention_backend="fi",
+            kv_management="radix",
+            memory_ratio=0.9,
+            num_pages=100,
+        )
+    )
+    store.save(
+        _v2_record(
+            "run-b",
+            scenario="concurrency_sweep",
+            concurrency=16,
+            attention_backend="fa",
+            kv_management="paged",
+            memory_ratio=0.75,
+            num_pages=200,
+            scheduler_policy="decode_first",
+            experiment_id="exp-2",
+        )
+    )
+    restored = store.get("run-a")
+    assert restored is not None
+    assert restored.experiment_id == "exp-1"
+    assert restored.workload["scenario"] == "interactive"
+    assert restored.engine["attention"]["backend"] == "fi"
+    assert restored.environment["gpu_model"] == "RTX 3090"
+
+    def ids(**filters) -> list[str]:
+        return [row["run_id"] for row in store.list_runs(limit=None, **filters)]
+
+    assert ids(experiment_id="exp-2") == ["run-b"]
+    assert ids(scenario="interactive") == ["run-a"]
+    assert ids(concurrency=16) == ["run-b"]
+    assert ids(concurrency_min=2) == ["run-b"]
+    assert ids(concurrency_max=4) == ["run-a"]
+    assert ids(attention_backend="fa") == ["run-b"]
+    assert ids(kv_management="radix") == ["run-a"]
+    assert sorted(ids(prefix_cache_type="radix")) == ["run-a", "run-b"]
+    assert ids(scheduler_policy="decode_first") == ["run-b"]
+    assert ids(memory_ratio_min=0.8) == ["run-a"]
+    assert ids(memory_ratio_max=0.8) == ["run-b"]
+    assert ids(num_pages=200) == ["run-b"]
+    assert sorted(ids(model_quant="none")) == ["run-a", "run-b"]
+    assert sorted(ids(kv_quant="none")) == ["run-a", "run-b"]
+    assert sorted(ids(cuda_graph_enabled=False)) == ["run-a", "run-b"]
+    assert ids(cuda_graph_enabled=True) == []
+    assert sorted(ids(token_capacity=1600)) == ["run-a", "run-b"]

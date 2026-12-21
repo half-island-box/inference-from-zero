@@ -9,7 +9,7 @@ import time
 import urllib.request
 from typing import Any, Callable
 
-_NVIDIA_QUERY = "utilization.gpu,memory.used,memory.total,power.draw"
+_NVIDIA_QUERY = "utilization.gpu,memory.used,memory.total,memory.free,power.draw"
 
 
 def fetch_server_stats(base_url: str, timeout_s: float = 1.0) -> dict[str, Any] | None:
@@ -32,7 +32,13 @@ def parse_nvidia_smi_csv(text: str) -> dict[str, float]:
     if not line:
         return {}
     parts = [part.strip() for part in line.split(",")]
-    keys = ("gpu_util_percent", "gpu_mem_used_mb", "gpu_mem_total_mb", "gpu_power_w")
+    keys = (
+        "gpu_util_percent",
+        "gpu_mem_used_mb",
+        "gpu_mem_total_mb",
+        "gpu_mem_free_mb",
+        "gpu_power_w",
+    )
     result: dict[str, float] = {}
     for key, raw in zip(keys, parts):
         try:
@@ -53,6 +59,7 @@ def _sample_with_nvml() -> dict[str, float]:
         "gpu_util_percent": float(util.gpu),
         "gpu_mem_used_mb": mem.used / (1024 * 1024),
         "gpu_mem_total_mb": mem.total / (1024 * 1024),
+        "gpu_mem_free_mb": mem.free / (1024 * 1024),
     }
     try:
         result["gpu_power_w"] = float(pynvml.nvmlDeviceGetPowerUsage(handle)) / 1000.0

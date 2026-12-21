@@ -40,6 +40,7 @@ class DetokenizeMsg(BaseTokenizerMsg):
     skip_token: bool = False
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cached_tokens: int = 0
 
 
 @dataclass

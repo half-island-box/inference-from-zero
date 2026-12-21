@@ -13,6 +13,7 @@ from typing import Any
 
 import torch
 
+from minisgl.attention import describe_attention_backend
 from minisgl.core import Batch, Req, SamplingParams
 from minisgl.engine import Engine, ForwardOutput
 from minisgl.env import ENV
@@ -46,8 +47,11 @@ class Scheduler:
         record_prefill_logits: bool = False,
         sched_policy: str = "prefill_first",
         result_sink: Callable[[list[tuple[int, int, bool, bool]]], None] | None = None,
-        usage_sink: Callable[[int, int, int], None] | None = None,
+        usage_sink: Callable[[int, int, int, int], None] | None = None,
         retain_states: bool = True,
+        model_id: str = "unknown",
+        memory_ratio: float | None = None,
+        num_pages_override: int | None = None,
     ) -> None:
         if sched_policy not in SCHED_POLICIES:
             raise ValueError(f"sched_policy must be one of {SCHED_POLICIES}, got {sched_policy!r}")
@@ -62,6 +66,9 @@ class Scheduler:
         self.usage_sink = usage_sink
         self.retain_states = retain_states
         self.cache_type = cache_type
+        self.model_id = model_id
+        self.memory_ratio = memory_ratio
+        self.num_pages_override = num_pages_override
         self.stats = SchedulerStats()
 
         self.table_manager = TableManager(engine.max_running_req, engine.page_table)
@@ -76,11 +83,17 @@ class Scheduler:
             max_seq_len=engine.max_seq_len,
             max_extend_tokens=max_extend_tokens,
             stats=self.stats,
+            admission_sink=self._record_prefill_admission,
         )
         self.token_pool = self.table_manager.token_pool
 
         self.states: dict[int, RequestState] = {}
         self._next_uid = 0
+
+    def _record_prefill_admission(self, uid: int, prompt_tokens: int, cached_tokens: int) -> None:
+        state = self.states.get(uid)
+        if state is not None:
+            state.cached_tokens = cached_tokens
 
     # ------------------------------------------------------------------ 请求
     def add_request(
@@ -263,7 +276,7 @@ class Scheduler:
                 self.states[req.uid].prefill_logits = logits[index]
 
         replies: list[tuple[int, int, bool, bool]] = []
-        finished_usages: list[tuple[int, int, int]] = []
+        finished_usages: list[tuple[int, int, int, int]] = []
         for index, req in enumerate(batch.reqs):
             if isinstance(req, ChunkedReq):
                 # 中间 chunk 不采样、不产出 token，也不推进请求状态
@@ -299,7 +312,9 @@ class Scheduler:
                     req.append_host(torch.tensor([token], dtype=torch.long))
             replies.append((req.uid, token, finished, skip_token))
             if finished:
-                finished_usages.append((req.uid, len(state.input_ids), len(state.output_ids)))
+                finished_usages.append(
+                    (req.uid, len(state.input_ids), len(state.output_ids), state.cached_tokens)
+                )
             if finished and not self.retain_states:
                 # 服务化模式不再需要请求状态，避免长期运行后字典无限增长
                 self.states.pop(req.uid, None)
@@ -315,8 +330,8 @@ class Scheduler:
                 self.cache_manager.cache_req(req, finished=False)
 
         if self.usage_sink is not None:
-            for uid, prompt_tokens, completion_tokens in finished_usages:
-                self.usage_sink(uid, prompt_tokens, completion_tokens)
+            for uid, prompt_tokens, completion_tokens, cached_tokens in finished_usages:
+                self.usage_sink(uid, prompt_tokens, completion_tokens, cached_tokens)
         if replies and self.result_sink is not None:
             self.result_sink(replies)
 
@@ -343,13 +358,76 @@ class Scheduler:
         page_size = manager.page_size
         mem_allocated: int | None = None
         mem_reserved: int | None = None
+        gpu_total: int | None = None
+        gpu_free: int | None = None
+        gpu_name: str | None = None
         device = self.engine.device
         if device.type == "cuda":
             try:
                 mem_allocated = int(torch.cuda.memory_allocated(device))
                 mem_reserved = int(torch.cuda.memory_reserved(device))
+                free_info, total_info = torch.cuda.mem_get_info(device)
+                gpu_free = int(free_info)
+                gpu_total = int(total_info)
+                gpu_name = str(torch.cuda.get_device_name(device))
             except Exception:
                 mem_allocated = mem_reserved = None
+        attn_info = describe_attention_backend(self.engine.attn_backend)
+        kv_pool_bytes = int(self.engine.num_pages) * int(self.engine.per_page_bytes())
+        token_capacity = int(self.engine.num_pages) * page_size
+        dtype_name = str(self.engine.dtype).replace("torch.", "")
+        engine_info = {
+            "model": {
+                "id": self.model_id,
+                "dtype": dtype_name,
+                "quantization": {"method": "none", "bits": None, "group_size": None},
+            },
+            "attention": {
+                **attn_info,
+                "page_size": page_size,
+                "extra": {
+                    "flashinfer_use_tensor_cores": ENV.FLASHINFER_USE_TENSOR_CORES,
+                },
+            },
+            "kv_cache": {
+                "management": "radix" if self.cache_type == "radix" else "paged",
+                "prefix_cache_type": self.cache_type,
+                "page_size": page_size,
+                "num_pages": int(self.engine.num_pages),
+                "token_capacity": token_capacity,
+                "num_pages_override": self.num_pages_override,
+                "memory_ratio": self.memory_ratio,
+                "gpu_memory_utilization": self.memory_ratio,
+                "quantization": {"method": "none", "bits": None},
+                "pool_bytes": kv_pool_bytes,
+            },
+            "scheduler": {
+                "mode": "continuous_batching",
+                "policy": self.sched_policy,
+                "chunked_prefill": self.prefill_manager.max_extend_tokens > 0,
+                "max_extend_tokens": self.prefill_manager.max_extend_tokens,
+                "max_running_req": int(self.engine.max_running_req),
+                "pd_separation": {"enabled": False},
+            },
+            "parallelism": {
+                "type": "single",
+                "tp_size": 1,
+                "dp_size": 1,
+                "pp_size": 1,
+                "world_size": 1,
+            },
+            "cuda_graph": {
+                "enabled": False,
+                "captured_batch_sizes": [],
+                "max_capture_batch_size": None,
+            },
+        }
+        environment_info = {
+            "gpu_model": gpu_name,
+            "gpu_count": torch.cuda.device_count() if device.type == "cuda" else 0,
+            "gpu_total_memory_bytes": gpu_total,
+            "torch_version": torch.__version__,
+        }
         return self.stats.snapshot(
             num_running_reqs=len(self.decode_manager.running_reqs),
             num_waiting_reqs=len(self.prefill_manager.pending_list),
@@ -363,9 +441,22 @@ class Scheduler:
             extra={
                 "num_pages": self.engine.num_pages,
                 "page_size": page_size,
+                "token_capacity": token_capacity,
+                "kv_pool_bytes": kv_pool_bytes,
                 "max_running_req": self.engine.max_running_req,
                 "max_seq_len": self.engine.max_seq_len,
                 "cache_type": self.cache_type,
                 "sched_policy": self.sched_policy,
+                "attention_backend": attn_info["backend"],
+                "prefill_backend": attn_info["prefill_backend"],
+                "decode_backend": attn_info["decode_backend"],
+                "gpu_memory_total_bytes": gpu_total,
+                "gpu_memory_free_bytes": gpu_free,
+                "gpu_memory_used_bytes": (
+                    gpu_total - gpu_free if gpu_total is not None and gpu_free is not None else None
+                ),
+                "gpu_memory_headroom_bytes": gpu_free,
+                "engine": engine_info,
+                "environment": environment_info,
             },
         )

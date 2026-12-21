@@ -38,6 +38,14 @@ from tools.benchkit.schema import (
     make_run_id,
     utc_now,
 )
+from tools.benchkit.server_ctl import fetch_engine_info
+from tools.benchkit.spec import (
+    build_engine_spec_dict,
+    build_environment_spec,
+    build_workload_spec_dict,
+    ensure_supported_engine_features,
+    validate_specs,
+)
 from tools.benchkit.store import RunStore
 from tools.logbook import git_commit, gpu_env, insert_log_entry
 
@@ -194,6 +202,7 @@ def _record_run(
     records,
     slo,
     server_stats: list[dict[str, Any]] | None = None,
+    runtime_info: dict[str, Any] | None = None,
 ) -> str:
     created = utc_now()
     commit = git_commit()
@@ -229,12 +238,37 @@ def _record_run(
         "slo_ms": slo,
         "sample_interval_s": args.sample_interval,
     }
+    workload_params = {
+        "scenario": "custom",
+        "num_requests": args.num_requests,
+        "concurrency": args.concurrency,
+        "input_len": args.input_len,
+        "output_len": args.output_len,
+        "shared_prefix": 0,
+        "cache_state": "none",
+        "arrival_pattern": "closed_loop",
+        "seed": 0,
+        "warmup": args.warmup,
+    }
+    workload_spec = build_workload_spec_dict(workload_params)
+    engine_cfg = {"model": args.model, "device": args.device}
+    engine_spec = build_engine_spec_dict(engine_cfg, runtime=runtime_info)
+    ensure_supported_engine_features(engine_spec)
+    workload_spec, engine_spec = validate_specs(workload_spec, engine_spec)
+    environment = build_environment_spec(
+        runtime=runtime_info,
+        samples=list(server_stats or []),
+        device=args.device,
+    )
     record = RunRecord(
         meta=meta,
         config=config,
         summary=summary,
         requests=list(records),
         server_stats=list(server_stats or []),
+        workload=workload_spec,
+        engine=engine_spec,
+        environment=environment,
     )
     artifact_dir = RunStore(args.bench_dir).save(record)
     print(f"recorded run {run_id} -> {artifact_dir}")
@@ -260,6 +294,7 @@ def main(argv: list[str] | None = None) -> int:
         if sampler is not None:
             server_stats = sampler.stop()
     summary = aggregate.summarize(output.requests, output.wall_time_s, slo_ms=slo)
+    summary = aggregate.enrich_summary_with_stats(summary, server_stats)
     peak_mem = peak_memory_gb(server_stats)
     if peak_mem is not None:
         summary.peak_memory_gb = peak_mem
@@ -276,7 +311,15 @@ def main(argv: list[str] | None = None) -> int:
 
     run_id = None
     if args.record:
-        run_id = _record_run(args, summary, output.requests, slo, server_stats=server_stats)
+        runtime_info = fetch_engine_info(args.base_url, attempts=1)
+        run_id = _record_run(
+            args,
+            summary,
+            output.requests,
+            slo,
+            server_stats=server_stats,
+            runtime_info=runtime_info,
+        )
     if args.append_log:
         entry = format_entry(
             args, summary, output.wall_time_s, first_error=first_error, run_id=run_id

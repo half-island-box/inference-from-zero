@@ -810,47 +810,130 @@
     }
   }
 
-  function populateFilterOptions() {
-    const models = Array.from(new Set(state.allRuns.map((run) => run.model).filter(Boolean))).sort();
-    const labels = Array.from(new Set(state.allRuns.map((run) => run.label).filter(Boolean))).sort();
-    const modes = Array.from(
-      new Set(state.allRuns.map((run) => run.mode || run.artifact_kind).filter(Boolean))
-    ).sort();
-    const kinds = Array.from(
-      new Set(state.allRuns.map((run) => run.artifact_kind || run.mode).filter(Boolean))
-    ).sort();
-    setSelectOptions(
-      $("#filter-model"),
-      [{ value: "", label: "全部" }, ...models.map((value) => ({ value, label: value }))],
-      true
-    );
-    setSelectOptions(
-      $("#filter-label"),
-      [{ value: "", label: "全部" }, ...labels.map((value) => ({ value, label: value }))],
-      true
-    );
-    setSelectOptions(
-      $("#filter-mode"),
-      [{ value: "", label: "全部" }, ...modes.map((value) => ({ value, label: value }))],
-      true
-    );
-    setSelectOptions(
-      $("#filter-kind"),
-      [{ value: "", label: "全部" }, ...kinds.map((value) => ({ value, label: value }))],
-      true
-    );
+  const FILTER_SELECT_FIELDS = [
+    { param: "scenario", idSuffix: "scenario", field: "scenario" },
+    { param: "cache_state", idSuffix: "cache-state", field: "cache_state" },
+    { param: "concurrency", idSuffix: "concurrency", field: "concurrency" },
+    { param: "input_len", idSuffix: "input-len", field: "input_len" },
+    { param: "output_len", idSuffix: "output-len", field: "output_len" },
+    { param: "model", idSuffix: "model", field: "model" },
+    { param: "label", idSuffix: "label", field: "label" },
+    { param: "mode", idSuffix: "mode", field: "mode" },
+    { param: "source", idSuffix: "source", field: "source" },
+    { param: "kind", idSuffix: "kind", field: "artifact_kind" },
+    { param: "attention_backend", idSuffix: "attention-backend", field: "attention_backend" },
+    { param: "kv_management", idSuffix: "kv-management", field: "kv_management" },
+    { param: "scheduler_mode", idSuffix: "scheduler-mode", field: "scheduler_mode" },
+    { param: "scheduler_policy", idSuffix: "scheduler-policy", field: "scheduler_policy" },
+    { param: "parallelism_type", idSuffix: "parallelism-type", field: "parallelism_type" },
+    { param: "model_quant", idSuffix: "model-quant", field: "model_quant" },
+    { param: "kv_quant", idSuffix: "kv-quant", field: "kv_quant" },
+    {
+      param: "cuda_graph_enabled",
+      idSuffix: "cuda-graph",
+      field: "cuda_graph_enabled",
+      boolean: true,
+    },
+    { param: "page_size", idSuffix: "page-size", field: "page_size" },
+    { param: "memory_ratio", idSuffix: "memory-ratio", field: "memory_ratio" },
+    { param: "num_pages", idSuffix: "num-pages", field: "num_pages" },
+  ];
+  const FILTER_TEXT_FIELDS = [
+    { param: "experiment_id", idSuffix: "experiment" },
+    { param: "tag", idSuffix: "tag" },
+    { param: "commit", idSuffix: "commit" },
+  ];
+
+  function filterElementId(prefix, suffix) {
+    return `#${prefix}filter-${suffix}`;
   }
 
-  function currentFilters() {
-    return {
-      model: $("#filter-model").value,
-      label: $("#filter-label").value,
-      mode: $("#filter-mode").value,
-      source: $("#filter-source").value,
-      kind: $("#filter-kind").value,
-      tag: $("#filter-tag").value.trim(),
-      commit: $("#filter-commit").value.trim(),
-    };
+  function populateSelectFilterOptions(prefix) {
+    FILTER_SELECT_FIELDS.forEach((field) => {
+      const values = [];
+      state.allRuns.forEach((run) => {
+        let value = run[field.field];
+        if (field.boolean && value !== undefined && value !== null) {
+          value = value ? "true" : "false";
+        }
+        if (value !== undefined && value !== null && value !== "") {
+          values.push(String(value));
+        }
+      });
+      const unique = Array.from(new Set(values)).sort((a, b) =>
+        a.localeCompare(b, undefined, { numeric: true })
+      );
+      const options = [{ value: "", label: "全部" }];
+      unique.forEach((value) => {
+        let label = value;
+        if (field.boolean) label = value === "true" ? "开启" : "关闭";
+        options.push({ value, label });
+      });
+      const select = $(filterElementId(prefix, field.idSuffix));
+      if (select) setSelectOptions(select, options, true);
+    });
+  }
+
+  function populateAllFilterOptions() {
+    populateSelectFilterOptions("");
+    populateSelectFilterOptions("compare-");
+  }
+
+  function collectFilters(prefix) {
+    const filters = {};
+    FILTER_SELECT_FIELDS.forEach((field) => {
+      const select = $(filterElementId(prefix, field.idSuffix));
+      if (select && select.value) filters[field.param] = select.value;
+    });
+    FILTER_TEXT_FIELDS.forEach((field) => {
+      const input = $(filterElementId(prefix, field.idSuffix));
+      if (input && input.value.trim()) filters[field.param] = input.value.trim();
+    });
+    return filters;
+  }
+
+  function clearFilterControls(prefix) {
+    FILTER_SELECT_FIELDS.forEach((field) => {
+      const select = $(filterElementId(prefix, field.idSuffix));
+      if (select) select.value = "";
+    });
+    FILTER_TEXT_FIELDS.forEach((field) => {
+      const input = $(filterElementId(prefix, field.idSuffix));
+      if (input) input.value = "";
+    });
+  }
+
+  function bindFilterEvents(prefix, handler) {
+    FILTER_SELECT_FIELDS.forEach((field) => {
+      const select = $(filterElementId(prefix, field.idSuffix));
+      if (select) select.addEventListener("change", handler);
+    });
+    FILTER_TEXT_FIELDS.forEach((field) => {
+      const input = $(filterElementId(prefix, field.idSuffix));
+      if (input) {
+        input.addEventListener("keydown", (event) => {
+          if (event.key === "Enter") handler();
+        });
+      }
+    });
+  }
+
+  function workloadSummary(run) {
+    const parts = [];
+    if (run.scenario) parts.push(run.scenario);
+    if (isNum(run.concurrency)) parts.push(`c${run.concurrency}`);
+    if (isNum(run.input_len)) parts.push(`in${run.input_len}`);
+    if (isNum(run.output_len)) parts.push(`out${run.output_len}`);
+    return parts.length ? parts.join(" · ") : "—";
+  }
+
+  function engineSummary(run) {
+    const parts = [];
+    if (run.attention_backend) parts.push(`attn=${run.attention_backend}`);
+    if (run.kv_management) parts.push(`kv=${run.kv_management}`);
+    if (run.scheduler_policy) parts.push(`sched=${run.scheduler_policy}`);
+    if (run.model_quant && run.model_quant !== "none") parts.push(`quant=${run.model_quant}`);
+    return parts.length ? parts.join(" · ") : "—";
   }
 
   function sourceKindCell(run) {
@@ -878,6 +961,8 @@
       "创建时间",
       "Mode",
       "来源 / 类型",
+      "工作负载",
+      "引擎配置",
       "模型",
       "Label",
       "Tags",
@@ -927,6 +1012,8 @@
           el("td", { text: run.created_at }),
           el("td", { text: run.mode }),
           el("td", {}, sourceKindCell(run)),
+          el("td", { text: workloadSummary(run) }),
+          el("td", { text: engineSummary(run) }),
           el("td", { text: run.model }),
           el("td", { text: run.label }),
           el("td", {}, tagsNode(run.tags)),
@@ -958,10 +1045,10 @@
     const wrap = $("#runs-table-wrap");
     statusEl.textContent = "加载中…";
     try {
-      const filters = currentFilters();
+      const filters = collectFilters("");
       const params = new URLSearchParams();
       Object.entries(filters).forEach(([key, value]) => {
-        if (value) params.set(key, value);
+        if (value !== undefined && value !== null && value !== "") params.set(key, value);
       });
       const query = params.toString();
       const rows = await api("/api/runs" + (query ? "?" + query : ""));
@@ -981,8 +1068,7 @@
     try {
       const all = await api("/api/runs?limit=1000");
       state.allRuns = all;
-      populateFilterOptions();
-      populateCompareFilterOptions();
+      populateAllFilterOptions();
       await applyFilters();
       await loadCompareRuns();
     } catch (error) {
@@ -1447,49 +1533,6 @@
   }
 
   // ------------------------------------------------------------------ Compare
-  function compareFilters() {
-    return {
-      model: $("#compare-filter-model").value,
-      label: $("#compare-filter-label").value,
-      mode: $("#compare-filter-mode").value,
-      source: $("#compare-filter-source").value,
-      kind: $("#compare-filter-kind").value,
-      tag: $("#compare-filter-tag").value.trim(),
-      commit: $("#compare-filter-commit").value.trim(),
-    };
-  }
-
-  function populateCompareFilterOptions() {
-    const models = Array.from(new Set(state.allRuns.map((run) => run.model).filter(Boolean))).sort();
-    const labels = Array.from(new Set(state.allRuns.map((run) => run.label).filter(Boolean))).sort();
-    const modes = Array.from(
-      new Set(state.allRuns.map((run) => run.mode || run.artifact_kind).filter(Boolean))
-    ).sort();
-    const kinds = Array.from(
-      new Set(state.allRuns.map((run) => run.artifact_kind || run.mode).filter(Boolean))
-    ).sort();
-    setSelectOptions(
-      $("#compare-filter-model"),
-      [{ value: "", label: "全部" }, ...models.map((value) => ({ value, label: value }))],
-      true
-    );
-    setSelectOptions(
-      $("#compare-filter-label"),
-      [{ value: "", label: "全部" }, ...labels.map((value) => ({ value, label: value }))],
-      true
-    );
-    setSelectOptions(
-      $("#compare-filter-mode"),
-      [{ value: "", label: "全部" }, ...modes.map((value) => ({ value, label: value }))],
-      true
-    );
-    setSelectOptions(
-      $("#compare-filter-kind"),
-      [{ value: "", label: "全部" }, ...kinds.map((value) => ({ value, label: value }))],
-      true
-    );
-  }
-
   function timingLevel(run) {
     const timing = (run.capabilities && run.capabilities.timing) || "full";
     if (timing === "full") return 2;
@@ -1575,10 +1618,10 @@
     const status = $("#compare-status");
     status.textContent = "加载中…";
     try {
-      const filters = compareFilters();
+      const filters = collectFilters("compare-");
       const params = new URLSearchParams();
       Object.entries(filters).forEach(([key, value]) => {
-        if (value) params.set(key, value);
+        if (value !== undefined && value !== null && value !== "") params.set(key, value);
       });
       const query = params.toString();
       const rows = await api("/api/runs?limit=1000" + (query ? "&" + query : ""));
@@ -1773,6 +1816,91 @@
     return el("div", { className: "card", style: { marginBottom: "14px" } }, children);
   }
 
+  function formatComponentValue(value) {
+    if (value === undefined || value === null || value === "") return "—";
+    if (typeof value === "boolean") return value ? "是" : "否";
+    if (typeof value === "object") return JSON.stringify(value);
+    return String(value);
+  }
+
+  function componentDiffCard(data) {
+    const groups = data.component_diff || [];
+    let diffCount = 0;
+    groups.forEach((group) => {
+      (group.items || []).forEach((item) => {
+        if (item.same === false) diffCount += 1;
+      });
+    });
+    const children = [
+      el("h2", {
+        text: `引擎组件配置差异（${diffCount ? diffCount + " 项不同" : "全部一致"}）`,
+      }),
+    ];
+    if (diffCount) {
+      children.push(
+        el("div", {
+          className: "card-sub",
+          text: "组件或工作负载不同可能导致指标口径/场景不一致，请结合公平性提示判断差距来源",
+        })
+      );
+    }
+    groups.forEach((group) => {
+      const groupDiffs = (group.items || []).filter((item) => item.same === false).length;
+      const thead = el(
+        "thead",
+        {},
+        el("tr", {}, ["属性", "Baseline", "Candidate", "状态"].map((c) => el("th", { text: c })))
+      );
+      const tbody = el(
+        "tbody",
+        {},
+        (group.items || []).map((item) =>
+          el("tr", {}, [
+            el("td", { text: item.label }),
+            el("td", { className: "scroll-cell", text: formatComponentValue(item.baseline) }),
+            el("td", { className: "scroll-cell", text: formatComponentValue(item.candidate) }),
+            el("td", {}, badge(item.same === false ? "≠ 不同" : "✓ 一致", item.same === false ? "critical" : "good")),
+          ])
+        )
+      );
+      children.push(
+        el("div", { style: { marginTop: "10px" } }, [
+          el("h3", {
+            text: `${group.label}${groupDiffs ? `（${groupDiffs} 项不同）` : ""}`,
+          }),
+          el("div", { className: "table-wrap" }, [
+            el("table", { className: "data-table" }, [thead, tbody]),
+          ]),
+        ])
+      );
+    });
+    const caps = data.capabilities || {};
+    const baseCaps = caps.baseline || {};
+    const candCaps = caps.candidate || {};
+    const baseTiming = baseCaps.timing || "full";
+    const candTiming = candCaps.timing || "full";
+    const derivedText = (capsItem) =>
+      capsItem.derived_metrics && capsItem.derived_metrics.length
+        ? capsItem.derived_metrics.join(", ")
+        : "无";
+    const notes = [];
+    if (baseTiming !== candTiming) notes.push(`timing baseline=${baseTiming} / candidate=${candTiming}`);
+    if (derivedText(baseCaps) !== derivedText(candCaps)) {
+      notes.push(
+        `推导指标 baseline=${derivedText(baseCaps)} / candidate=${derivedText(candCaps)}`
+      );
+    }
+    if (notes.length) {
+      children.push(
+        el("div", {
+          className: "notice",
+          text: `统计口径差异：${notes.join("；")}（会影响指标可比性）`,
+        })
+      );
+    }
+    return el("div", { className: "card", style: { marginBottom: "14px" } }, children);
+  }
+
   function renderCompare(data) {
     const container = $("#compare-result");
     clear(container);
@@ -1817,7 +1945,14 @@
     ].filter(Boolean).join(" · ") });
     container.appendChild(metaLine);
 
-    const dimensionNode = dimensionDiffCard(data);
+    if (data.fairness_warning) {
+      container.appendChild(
+        el("div", { className: "notice warning", text: `⚠ 公平性提示：${data.fairness_warning}` })
+      );
+    }
+    const dimensionNode = data.component_diff
+      ? componentDiffCard(data)
+      : dimensionDiffCard(data);
     if (dimensionNode) container.appendChild(dimensionNode);
 
     const correctnessNode = correctnessCard(data.correctness);
@@ -2042,46 +2177,16 @@
     $("#refresh-btn").addEventListener("click", refreshAll);
     $("#apply-filters").addEventListener("click", applyFilters);
     $("#clear-filters").addEventListener("click", () => {
-      $("#filter-model").value = "";
-      $("#filter-label").value = "";
-      $("#filter-mode").value = "";
-      $("#filter-source").value = "";
-      $("#filter-kind").value = "";
-      $("#filter-tag").value = "";
-      $("#filter-commit").value = "";
+      clearFilterControls("");
       applyFilters();
     });
-    ["filter-model", "filter-label", "filter-mode", "filter-source", "filter-kind"].forEach(
-      (id) => {
-        $("#" + id).addEventListener("change", applyFilters);
-      }
-    );
-    ["filter-tag", "filter-commit"].forEach((id) => {
-      $("#" + id).addEventListener("keydown", (event) => {
-        if (event.key === "Enter") applyFilters();
-      });
-    });
-    ["compare-filter-model", "compare-filter-label", "compare-filter-mode", "compare-filter-source", "compare-filter-kind"].forEach(
-      (id) => {
-        $("#" + id).addEventListener("change", loadCompareRuns);
-      }
-    );
-    ["compare-filter-tag", "compare-filter-commit"].forEach((id) => {
-      $("#" + id).addEventListener("keydown", (event) => {
-        if (event.key === "Enter") loadCompareRuns();
-      });
-    });
+    bindFilterEvents("", applyFilters);
     $("#compare-apply-filters").addEventListener("click", loadCompareRuns);
     $("#compare-clear-filters").addEventListener("click", () => {
-      $("#compare-filter-model").value = "";
-      $("#compare-filter-label").value = "";
-      $("#compare-filter-mode").value = "";
-      $("#compare-filter-source").value = "";
-      $("#compare-filter-kind").value = "";
-      $("#compare-filter-tag").value = "";
-      $("#compare-filter-commit").value = "";
+      clearFilterControls("compare-");
       loadCompareRuns();
     });
+    bindFilterEvents("compare-", loadCompareRuns);
     $("#compare-baseline").addEventListener("change", () => {
       populateCompareSelects(state.compareRuns);
       updateCompareHint();
