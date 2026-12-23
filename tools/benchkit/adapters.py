@@ -738,6 +738,10 @@ def artifact_to_run_record(
         workload=dict(artifact.get("workload") or {}),
         engine=dict(artifact.get("engine") or {}),
         environment=dict(artifact.get("environment") or {}),
+        repeat_index=int(artifact.get("repeat_index", 0) or 0),
+        repeat_count=int(artifact.get("repeat_count", 1) or 1),
+        variance_warnings=[str(item) for item in artifact.get("variance_warnings") or []],
+        correctness_outputs=list(artifact.get("correctness_outputs") or []),
     )
 
 
@@ -1038,15 +1042,32 @@ def compare_artifacts(
     cand_timing = _TIMING_LEVELS.get(str(cand_cap.get("timing", "full")), 2)
     timing_comparable = min(base_timing, cand_timing) >= 1
 
-    correctness = compare_cases(baseline, candidate)
+    from tools.benchkit.correctness import compare_outputs
+
+    outputs_correctness = compare_outputs(
+        baseline.get("correctness_outputs") or [],
+        candidate.get("correctness_outputs") or [],
+    )
+    correctness = (
+        outputs_correctness
+        if outputs_correctness.get("comparable")
+        else compare_cases(baseline, candidate)
+    )
     data["correctness"] = correctness
+    internal_failures: list[str] = []
+    for side, artifact in (("baseline", baseline), ("candidate", candidate)):
+        item = artifact.get("correctness")
+        if isinstance(item, Mapping) and item.get("passed") is False:
+            internal_failures.append(side)
+    data["correctness_failures"] = internal_failures
     if not timing_comparable:
         data["regressions"] = []
     perf_ok = not data.get("regressions", []) if timing_comparable else True
-    correctness_ok = True
+    correctness_ok = not internal_failures
     if correctness.get("comparable"):
-        correctness_ok = (
+        correctness_ok = correctness_ok and (
             correctness["matched"] == correctness["total"]
+            and not correctness.get("mismatches")
             and not correctness.get("missing_in_baseline")
             and not correctness.get("missing_in_candidate")
         )

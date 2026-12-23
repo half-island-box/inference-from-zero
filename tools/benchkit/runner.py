@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import gc
 import importlib.metadata
 import json
 import re
@@ -14,10 +15,17 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-from tools.benchkit import aggregate, compare, datasets, offline
+from tools.benchkit import aggregate, compare, correctness, datasets, experiments, offline, repeats
 from tools.benchkit.profiles import Profile, available_profiles, load_profile
 from tools.benchkit.sampler import StatsSampler, peak_memory_gb
-from tools.benchkit.schema import RunMeta, RunRecord, format_utc, make_run_id, utc_now
+from tools.benchkit.schema import (
+    MetricSummary,
+    RunMeta,
+    RunRecord,
+    format_utc,
+    make_run_id,
+    utc_now,
+)
 from tools.benchkit.server_ctl import (
     SERVER_ARG_FLAGS,
     ServerController,
@@ -40,6 +48,7 @@ from tools.benchkit.spec import (
 )
 from tools.benchkit.store import RunStore
 from tools.logbook import git_commit, gpu_env, insert_log_entry
+from tools.workloads import PROMPTS
 
 _OFFLINE_ENGINE_KEYS = {
     "model",
@@ -124,18 +133,14 @@ def _short_id_params(
     return result
 
 
-def _case_id(params: dict[str, Any], sweep_keys: list[str], repeat_index: int, repeats: int) -> str:
+def _case_id(params: dict[str, Any], sweep_keys: list[str]) -> str:
     if sweep_keys:
         parts = [f"{key}_{_slug(str(params.get(key)))}" for key in sweep_keys]
-        case = "-".join(parts)
-    else:
-        case = (
-            f"c{params.get('concurrency')}-in{params.get('input_len')}"
-            f"-out{params.get('output_len')}-n{params.get('num_requests')}"
-        )
-    if repeats > 1:
-        case += f"-r{repeat_index}"
-    return case
+        return "-".join(parts)
+    return (
+        f"c{params.get('concurrency')}-in{params.get('input_len')}"
+        f"-out{params.get('output_len')}-n{params.get('num_requests')}"
+    )
 
 
 def _sweep_axis(params: dict[str, Any], sweep_keys: list[str]) -> dict[str, Any] | None:
@@ -271,6 +276,36 @@ def _fetch_engine_info(
     return None
 
 
+def _post_json(
+    url: str, payload: dict[str, Any] | None = None, *, timeout_s: float = 10.0
+) -> dict[str, Any]:
+    data = json.dumps(payload or {}).encode("utf-8")
+    request = urllib.request.Request(
+        url, data=data, headers={"Content-Type": "application/json"}, method="POST"
+    )
+    with urllib.request.urlopen(request, timeout=timeout_s) as response:
+        raw = response.read().decode("utf-8")
+    return json.loads(raw) if raw else {}
+
+
+def _wait_profile_trace(base_url: str, *, timeout_s: float = 3.0) -> str | None:
+    url = base_url.rstrip("/") + "/stats"
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=1.0) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            if isinstance(data, dict) and not data.get("profile_active"):
+                trace_path = data.get("profile_trace_path")
+                if trace_path:
+                    return str(trace_path)
+        except Exception:
+            pass
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.1)
+
+
 def _server_cli_config(engine_config: dict[str, Any]) -> dict[str, Any]:
     allowed = set(SERVER_ARG_FLAGS) | _ENGINE_SPEC_ONLY_KEYS
     unknown = set(engine_config) - allowed
@@ -299,6 +334,8 @@ def execute_serving_run(
     runtime_info: dict[str, Any] | None = None,
     experiment_id: str | None = None,
     case_id: str | None = None,
+    correctness: dict[str, Any] | None = None,
+    correctness_outputs: list[dict[str, Any]] | None = None,
 ) -> RunRecord:
     from tools.benchkit.client import run_requests
 
@@ -390,10 +427,14 @@ def execute_serving_run(
         requests=list(output.requests),
         server_stats=server_stats,
         experiment_id=experiment_id,
-        case_id=case_id or _case_id(params, sweep_keys or [], repeat_index, repeats),
+        case_id=case_id or _case_id(params, sweep_keys or []),
         workload=workload_spec,
         engine=engine_spec,
         environment=environment,
+        repeat_index=repeat_index,
+        repeat_count=repeats,
+        correctness=correctness,
+        correctness_outputs=list(correctness_outputs or []),
     )
     store.save(record)
     return record
@@ -513,6 +554,8 @@ def execute_offline_run(
     store: RunStore | None = None,
     experiment_id: str | None = None,
     case_id: str | None = None,
+    correctness: dict[str, Any] | None = None,
+    correctness_outputs: list[dict[str, Any]] | None = None,
 ) -> RunRecord:
     store = store or RunStore(bench_dir)
     engine_for_spec = build_engine_spec_dict(engine_config)
@@ -580,10 +623,14 @@ def execute_offline_run(
         requests=list(output.requests),
         server_stats=[],
         experiment_id=experiment_id,
-        case_id=case_id or _case_id(params, sweep_keys or [], repeat_index, repeats),
+        case_id=case_id or _case_id(params, sweep_keys or []),
         workload=workload_spec,
         engine=engine_spec,
         environment=environment,
+        repeat_index=repeat_index,
+        repeat_count=repeats,
+        correctness=correctness,
+        correctness_outputs=list(correctness_outputs or []),
     )
     store.save(record)
     return record
@@ -661,10 +708,300 @@ def format_log_entry(
             f"- compare: baseline=`{compare_result.baseline_run_id}` "
             f"status={status} regressions={compare_result.regressions or 'none'}"
         )
+    if record.repeat_count > 1 or record.repeat_index > 0:
+        lines.append(f"- repeats: {record.repeat_index + 1}/{record.repeat_count}")
+    if record.correctness:
+        status = "PASS" if record.correctness.get("passed") else "FAIL"
+        lines.append(
+            f"- correctness: mode={record.correctness.get('mode')} status={status} "
+            f"matched={record.correctness.get('matched')}/{record.correctness.get('total')}"
+        )
     if summary.failed:
         first_error = next((req.error for req in record.requests if not req.ok), None)
         if first_error:
             lines.append(f"- 首个错误: `{first_error}`")
+    lines += ["", f"- 结论 / 下一步: {log_note}", ""]
+    return "\n".join(lines)
+
+
+def _aggregate_case_records(bench_dir: Path, case_records: list[RunRecord], printer: Any) -> None:
+    if not case_records:
+        return
+    try:
+        aggregate = repeats.aggregate_case(case_records)
+        repeats.write_aggregate(bench_dir, aggregate)
+        printer(repeats.format_aggregate_summary(aggregate))
+    except Exception as exc:  # pragma: no cover - 聚合失败不能影响主流程
+        printer(f"[aggregate] failed for case: {exc}")
+
+
+def _format_correctness(correctness_result: dict[str, Any] | None) -> str:
+    if not correctness_result:
+        return ""
+    status = "PASS" if correctness_result.get("passed") else "FAIL"
+    return (
+        f"[correctness] mode={correctness_result.get('mode')} status={status} "
+        f"matched={correctness_result.get('matched')}/{correctness_result.get('total')}"
+    )
+
+
+def _build_correctness_llm(
+    server_config: dict[str, Any], corr_cfg: correctness.CorrectnessConfig
+) -> Any:
+    attn = server_config.get("attention_backend", server_config.get("attn", "torch"))
+    cfg = offline.OfflineConfig(
+        model=corr_cfg.offline_model or str(server_config.get("model", "")),
+        model_source=str(server_config.get("model_source", "modelscope")),
+        device=corr_cfg.offline_device or str(server_config.get("device", "cuda")),
+        dtype=corr_cfg.offline_dtype or str(server_config.get("dtype", "bfloat16")),
+        page_size=int(server_config.get("page_size", 1)),
+        max_running_req=int(
+            server_config.get("max_running_requests", server_config.get("max_running_req", 16))
+        ),
+        num_pages=(
+            corr_cfg.offline_num_pages
+            if corr_cfg.offline_num_pages is not None
+            else server_config.get("num_pages")
+        ),
+        max_seq_len=server_config.get("max_seq_len", server_config.get("max_seq_len_override")),
+        max_extend_tokens=int(
+            server_config.get("max_extend_tokens", server_config.get("max_prefill_length", 8192))
+            or 8192
+        ),
+        memory_ratio=float(server_config.get("memory_ratio", 0.9)),
+        cache_type=str(server_config.get("cache_type", "naive")),
+        attention_backend=str(attn),
+        sched_policy=str(
+            server_config.get(
+                "sched_policy", server_config.get("scheduler_policy", "prefill_first")
+            )
+        ),
+    )
+    return offline.build_llm(cfg)
+
+
+def _release_grouped_gpu_memory() -> None:
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def _prepare_serving_correctness(
+    server_config: dict[str, Any],
+    corr_cfg: correctness.CorrectnessConfig,
+    *,
+    llm: Any = None,
+) -> tuple[list[str] | None, list[dict[str, Any]] | None]:
+    if not corr_cfg.enabled:
+        return None, None
+    if corr_cfg.mode == "golden":
+        raise ValueError(
+            "golden correctness requires offline mode; use serving-offline for serving"
+        )
+    if corr_cfg.mode == "outputs":
+        return None, None
+    prompts = list(PROMPTS[: corr_cfg.limit])
+    owns_llm = llm is None
+    if llm is None:
+        llm = _build_correctness_llm(server_config, corr_cfg)
+    try:
+        outputs = correctness.generate_offline_outputs(llm, prompts, corr_cfg.max_tokens)
+    finally:
+        if owns_llm:
+            del llm
+            _release_grouped_gpu_memory()
+    for item in outputs:
+        item.pop("_prefill_logits", None)
+    return prompts, outputs
+
+
+def _run_offline_correctness(
+    llm: Any,
+    corr_cfg: correctness.CorrectnessConfig,
+    *,
+    model: str,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    if not corr_cfg.enabled:
+        return None, []
+    if corr_cfg.mode == "golden":
+        return correctness.check_offline_golden(llm, corr_cfg, model=model)
+    if corr_cfg.mode == "outputs":
+        return correctness.capture_offline_outputs(llm, corr_cfg)
+    if corr_cfg.mode == "serving-offline":
+        raise ValueError("serving-offline correctness requires serving mode")
+    return None, []
+
+
+def _run_serving_correctness(
+    base_url: str,
+    corr_cfg: correctness.CorrectnessConfig,
+    *,
+    prompts: list[str] | None,
+    offline_outputs: list[dict[str, Any]] | None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    if not corr_cfg.enabled:
+        return None, []
+    if corr_cfg.mode == "serving-offline":
+        if offline_outputs is None:
+            raise ValueError("serving-offline correctness requires offline reference outputs")
+        return correctness.check_serving_vs_offline(
+            base_url, offline_outputs, corr_cfg, prompts=prompts
+        )
+    if corr_cfg.mode == "outputs":
+        return correctness.capture_serving_outputs(base_url, corr_cfg)
+    if corr_cfg.mode == "golden":
+        raise ValueError(
+            "golden correctness requires offline mode; use serving-offline for serving"
+        )
+    return None, []
+
+
+def _save_skipped_record(
+    *,
+    profile: Profile,
+    params: dict[str, Any],
+    engine_config: dict[str, Any],
+    mode: str,
+    bench_dir: Path,
+    run_label: str,
+    tags: list[str],
+    notes: str,
+    sweep_keys: list[str],
+    experiment_id: str,
+    model: str,
+    correctness_result: dict[str, Any] | None,
+    correctness_outputs: list[dict[str, Any]],
+    base_url: str | None = None,
+    runtime_info: dict[str, Any] | None = None,
+    launch_server: bool = False,
+    server_log: str | None = None,
+) -> RunRecord:
+    store = RunStore(bench_dir)
+    workload_spec = build_workload_spec_dict(params, sweep_axis=_sweep_axis(params, sweep_keys))
+    engine_spec = build_engine_spec_dict(engine_config, runtime=runtime_info)
+    ensure_supported_engine_features(engine_spec)
+    workload_spec, engine_spec = validate_specs(workload_spec, engine_spec)
+    environment = build_environment_spec(
+        runtime=runtime_info, device=str(engine_config.get("device") or "")
+    )
+    meta = _base_meta_args(
+        store=store,
+        used_ids=set(),
+        label=run_label,
+        mode=mode,
+        model=model,
+        tags=tags,
+        notes=notes,
+        id_params={"skipped": 1},
+    )
+    config: dict[str, Any] = {
+        "mode": mode,
+        "profile": profile.name,
+        "model": model,
+        "device": engine_config.get("device"),
+        "bench": dict(params),
+        "scenario": str(params.get("scenario") or "custom"),
+        "repeats": 1,
+        "repeat_index": 0,
+        "correctness_skipped": True,
+        "base_url": base_url,
+        "launch_server": launch_server,
+        "server_log": server_log,
+    }
+    if mode == "serving":
+        config["server"] = dict(engine_config)
+    else:
+        config["offline"] = dict(engine_config)
+    record = RunRecord(
+        meta=meta,
+        config=config,
+        summary=MetricSummary(),
+        experiment_id=experiment_id,
+        case_id=_case_id(params, sweep_keys),
+        workload=workload_spec,
+        engine=engine_spec,
+        environment=environment,
+        correctness=correctness_result,
+        correctness_outputs=list(correctness_outputs or []),
+    )
+    store.save(record)
+    return record
+
+
+def _write_manifest(
+    bench_dir: Path,
+    *,
+    experiment_id: str,
+    profile: Profile,
+    mode: str,
+    label: str,
+    tags: list[str],
+    notes: str,
+    repeats_count: int,
+    model: str,
+    records: list[RunRecord],
+    baseline_selector: str | None,
+    baseline_experiment_id: str | None = None,
+) -> dict[str, Any]:
+    created_at = (
+        min((record.meta.created_at for record in records), default=format_utc(utc_now()))
+        if records
+        else format_utc(utc_now())
+    )
+    manifest: dict[str, Any] = {
+        "experiment_id": experiment_id,
+        "created_at": created_at,
+        "profile": profile.name,
+        "description": profile.description,
+        "mode": mode,
+        "label": label,
+        "tags": list(tags),
+        "git_commit": records[0].meta.git_commit if records else git_commit(),
+        "model": model,
+        "repeats": repeats_count,
+        "engine_config": dict(profile.engine),
+        "workload": dict(profile.workload),
+        "case_ids": sorted({record.case_id for record in records if record.case_id}),
+        "run_ids": [record.meta.run_id for record in records],
+        "baseline_experiment_id": baseline_experiment_id,
+        "baseline_selector": baseline_selector,
+        "notes": notes,
+    }
+    experiments.write_experiment_manifest(bench_dir, manifest)
+    return manifest
+
+
+def _format_experiment_log_entry(
+    result: dict[str, Any],
+    *,
+    profile_name: str,
+    log_stage: int,
+    log_note: str,
+) -> str:
+    lines = [
+        f"### {datetime.date.today().isoformat()} — Experiment Compare {profile_name} （阶段 {log_stage}）",
+        "",
+        f"- commit: `{git_commit()}`",
+        f"- baseline_experiment_id: `{result.get('baseline_experiment_id')}`",
+        f"- candidate_experiment_id: `{result.get('candidate_experiment_id')}`",
+        f"- matched_cases: {len(result.get('matched_cases') or [])}",
+        f"- status: {'PASS' if result.get('passed') else 'FAIL'}",
+    ]
+    for case in result.get("matched_cases") or []:
+        status = "PASS" if case.get("passed") else "FAIL"
+        lines.append(
+            f"  - {case.get('case_id')}: {status} "
+            f"repeats=({case.get('baseline_repeat_count')} vs {case.get('candidate_repeat_count')})"
+        )
+    if result.get("missing_in_baseline"):
+        lines.append(f"- missing_in_baseline: {result['missing_in_baseline']}")
+    if result.get("missing_in_candidate"):
+        lines.append(f"- missing_in_candidate: {result['missing_in_candidate']}")
     lines += ["", f"- 结论 / 下一步: {log_note}", ""]
     return "\n".join(lines)
 
@@ -678,6 +1015,7 @@ def run_profile(
     extra_tags: list[str] | None = None,
     repeats: int | None = None,
     baseline: str | None = None,
+    baseline_experiment: str | None = None,
     latency_threshold: float = 0.10,
     throughput_threshold: float = 0.10,
     append_log: bool = False,
@@ -688,13 +1026,17 @@ def run_profile(
     llm: Any = None,
     printer: Any = print,
     experiment_id: str | None = None,
+    profile_trace_dir: str | None = None,
 ) -> tuple[list[RunRecord], list[compare.CompareResult], int]:
+    if baseline is not None and baseline_experiment is not None:
+        raise ValueError("--baseline and --baseline-experiment are mutually exclusive")
     bench_dir = Path(bench_dir)
     store = RunStore(bench_dir)
     profile.validate()
     repeats = profile.repeats if repeats is None else repeats
     if repeats < 1:
         raise ValueError("repeats must be >= 1")
+    corr_cfg = correctness.CorrectnessConfig.from_mapping(profile.correctness)
     label = run_label or profile.name
     tags = list(dict.fromkeys([*profile.tags, *(extra_tags or []), f"profile:{profile.name}"]))
     notes = "" if log_note == "待填" else log_note
@@ -702,10 +1044,68 @@ def run_profile(
     sweep_keys = [key for key, value in profile.workload.items() if isinstance(value, list)]
     experiment_id = experiment_id or f"exp-{utc_now().strftime('%Y%m%dT%H%M%SZ')}-{_slug(label)}"
 
+    if profile.mode == "one_batch":
+        from tools.benchkit import one_batch
+
+        engine_cfg = dict(profile.engine)
+        workload_cfg = dict(profile.workload)
+        batch_sizes = workload_cfg.get("batch_sizes", [1, 4, 16, 32])
+        if isinstance(batch_sizes, int):
+            batch_sizes = [batch_sizes]
+        if profile_trace_dir:
+            workload_cfg.setdefault("profile_trace_dir", profile_trace_dir)
+        cfg = one_batch.OneBatchConfig(
+            model=str(engine_cfg.get("model", "Qwen/Qwen3-0.6B")),
+            model_source=str(engine_cfg.get("model_source", "modelscope")),
+            device=str(engine_cfg.get("device", "cuda")),
+            dtype=str(engine_cfg.get("dtype", "bfloat16")),
+            page_size=int(engine_cfg.get("page_size", 16)),
+            max_running_req=int(
+                engine_cfg.get("max_running_req", engine_cfg.get("max_running_requests", 64))
+            ),
+            cache_type=str(engine_cfg.get("cache_type", "naive")),
+            attention_backend=str(
+                engine_cfg.get("attention_backend", engine_cfg.get("attn", "torch"))
+            ),
+            sched_policy=str(
+                engine_cfg.get("sched_policy", engine_cfg.get("scheduler_policy", "prefill_first"))
+            ),
+            memory_ratio=float(engine_cfg.get("memory_ratio", 0.9)),
+            num_pages=engine_cfg.get("num_pages"),
+            max_seq_len=engine_cfg.get("max_seq_len", engine_cfg.get("max_seq_len_override")),
+            max_extend_tokens=int(engine_cfg.get("max_extend_tokens", 8192)),
+            batch_sizes=[int(size) for size in batch_sizes],
+            input_len=int(workload_cfg.get("input_len", 1024)),
+            output_len=int(workload_cfg.get("output_len", 32)),
+            warmup=int(workload_cfg.get("warmup", 1)),
+            repeats=int(repeats),
+            seed=int(workload_cfg.get("seed", 0)),
+            profile_trace_dir=workload_cfg.get("profile_trace_dir"),
+            profile_step=str(workload_cfg.get("profile_step", "prefill")),
+        )
+        one_batch_records = one_batch.run_one_batch(
+            cfg,
+            llm=llm,
+            bench_dir=bench_dir,
+            printer=printer,
+            append_log=append_log,
+            log_path=log_path,
+            log_stage=log_stage,
+            log_note=log_note,
+            experiment_id=experiment_id,
+        )
+        ok = bool(one_batch_records) and all(
+            bool(record.summary.one_batch.get("verified")) for record in one_batch_records
+        )
+        return one_batch_records, [], 0 if ok else 1
+
     records: list[RunRecord] = []
     comparisons: list[compare.CompareResult] = []
     current_ids: set[str] = set()
     failed_compare = False
+    correctness_result: dict[str, Any] | None = None
+    correctness_failed = False
+    profile_failed = False
     thresholds = compare.RegressionThresholds(
         latency_pct=latency_threshold, throughput_pct=throughput_threshold
     )
@@ -740,28 +1140,71 @@ def run_profile(
         if offline_llm is None:
             base_engine_check = build_engine_spec_dict(engine_config)
             ensure_supported_engine_features(base_engine_check)
-            offline_llm = offline.build_llm(build_offline_config(engine_config, cases[0]))
+            offline_cfg = build_offline_config(engine_config, cases[0])
+            if corr_cfg.mode == "golden":
+                offline_cfg.record_prefill_logits = True
+            offline_llm = offline.build_llm(offline_cfg)
+        model_name = str(engine_config.get("model", ""))
+        correctness_result, correctness_outputs = _run_offline_correctness(
+            offline_llm, corr_cfg, model=model_name
+        )
+        if corr_cfg.enabled:
+            printer(_format_correctness(correctness_result))
+        correctness_failed = bool(
+            corr_cfg.enabled
+            and correctness_result is not None
+            and not correctness_result.get("passed")
+        )
+        skip_bench = correctness_failed and not corr_cfg.force_bench
+        if skip_bench:
+            printer("[correctness] FAILED, skipping bench (use --force-bench to run anyway)")
         for params in cases:
-            for repeat_index in range(repeats):
-                record = execute_offline_run(
+            case_id = _case_id(params, sweep_keys)
+            case_records: list[RunRecord] = []
+            if skip_bench:
+                record = _save_skipped_record(
                     profile=profile,
                     params=params,
                     engine_config=engine_config,
+                    mode="offline",
                     bench_dir=bench_dir,
                     run_label=label,
                     tags=tags,
                     notes=notes,
-                    repeat_index=repeat_index,
-                    repeats=repeats,
                     sweep_keys=sweep_keys,
-                    llm=offline_llm,
-                    store=store,
                     experiment_id=experiment_id,
-                    case_id=_case_id(params, sweep_keys, repeat_index, repeats),
+                    model=model_name,
+                    correctness_result=correctness_result,
+                    correctness_outputs=correctness_outputs,
                 )
+                case_records.append(record)
                 records.append(record)
                 printer(f"[offline] {format_run_summary(record)}")
-                maybe_compare(record)
+            else:
+                for repeat_index in range(repeats):
+                    record = execute_offline_run(
+                        profile=profile,
+                        params=params,
+                        engine_config=engine_config,
+                        bench_dir=bench_dir,
+                        run_label=label,
+                        tags=tags,
+                        notes=notes,
+                        repeat_index=repeat_index,
+                        repeats=repeats,
+                        sweep_keys=sweep_keys,
+                        llm=offline_llm,
+                        store=store,
+                        experiment_id=experiment_id,
+                        case_id=case_id,
+                        correctness=correctness_result,
+                        correctness_outputs=correctness_outputs,
+                    )
+                    case_records.append(record)
+                    records.append(record)
+                    printer(f"[offline] {format_run_summary(record)}")
+                    maybe_compare(record)
+            _aggregate_case_records(bench_dir, case_records, printer)
     else:
         server_config = dict(profile.engine)
         controller: ServerController | None = None
@@ -770,6 +1213,9 @@ def run_profile(
         cli_config = _server_cli_config(server_config)
         preflight_engine = build_engine_spec_dict(server_config)
         ensure_supported_engine_features(preflight_engine)
+        corr_prompts, corr_offline_outputs = _prepare_serving_correctness(
+            server_config, corr_cfg, llm=llm
+        )
         if resolved_base_url is None:
             resolved_base_url = base_url_from_config(server_config)
             stamp = utc_now().strftime("%Y%m%dT%H%M%SZ")
@@ -798,34 +1244,166 @@ def run_profile(
                     str(server_config.get("model", "")),
                     str(server_config.get("model_source", "modelscope")),
                 )
-            for params in cases:
-                for repeat_index in range(repeats):
-                    record = execute_serving_run(
+            correctness_result, serving_outputs = _run_serving_correctness(
+                resolved_base_url,
+                corr_cfg,
+                prompts=corr_prompts,
+                offline_outputs=corr_offline_outputs,
+            )
+            if corr_cfg.enabled:
+                printer(_format_correctness(correctness_result))
+            correctness_failed = bool(
+                corr_cfg.enabled
+                and correctness_result is not None
+                and not correctness_result.get("passed")
+            )
+            skip_bench = correctness_failed and not corr_cfg.force_bench
+            if skip_bench:
+                printer("[correctness] FAILED, skipping bench (use --force-bench to run anyway)")
+            model_name = str(server_config.get("model", ""))
+            for case_index, params in enumerate(cases):
+                case_id = _case_id(params, sweep_keys)
+                case_records = []
+                profile_enabled = bool(profile_trace_dir and case_index == 0 and not skip_bench)
+                if profile_enabled:
+                    try:
+                        _post_json(
+                            resolved_base_url.rstrip("/") + "/start_profile",
+                            {"trace_dir": profile_trace_dir},
+                        )
+                    except Exception as exc:
+                        profile_failed = True
+                        profile_enabled = False
+                        printer(f"[profile] failed to start profiler: {exc}")
+                if skip_bench:
+                    record = _save_skipped_record(
                         profile=profile,
                         params=params,
-                        server_config=server_config,
-                        base_url=resolved_base_url,
+                        engine_config=server_config,
+                        mode="serving",
                         bench_dir=bench_dir,
                         run_label=label,
                         tags=tags,
                         notes=notes,
-                        repeat_index=repeat_index,
-                        repeats=repeats,
                         sweep_keys=sweep_keys,
-                        tokenizer=tokenizer,
-                        store=store,
+                        experiment_id=experiment_id,
+                        model=model_name,
+                        correctness_result=correctness_result,
+                        correctness_outputs=serving_outputs,
+                        base_url=resolved_base_url,
+                        runtime_info=runtime_info,
                         launch_server=controller is not None,
                         server_log=server_log,
-                        runtime_info=runtime_info,
-                        experiment_id=experiment_id,
-                        case_id=_case_id(params, sweep_keys, repeat_index, repeats),
                     )
+                    case_records.append(record)
                     records.append(record)
                     printer(f"[serving] {format_run_summary(record)}")
-                    maybe_compare(record)
+                else:
+                    for repeat_index in range(repeats):
+                        record = execute_serving_run(
+                            profile=profile,
+                            params=params,
+                            server_config=server_config,
+                            base_url=resolved_base_url,
+                            bench_dir=bench_dir,
+                            run_label=label,
+                            tags=tags,
+                            notes=notes,
+                            repeat_index=repeat_index,
+                            repeats=repeats,
+                            sweep_keys=sweep_keys,
+                            tokenizer=tokenizer,
+                            store=store,
+                            launch_server=controller is not None,
+                            server_log=server_log,
+                            runtime_info=runtime_info,
+                            experiment_id=experiment_id,
+                            case_id=case_id,
+                            correctness=correctness_result,
+                            correctness_outputs=serving_outputs,
+                        )
+                        case_records.append(record)
+                        records.append(record)
+                        printer(f"[serving] {format_run_summary(record)}")
+                        maybe_compare(record)
+                if profile_enabled:
+                    trace_path: str | None = None
+                    try:
+                        response = _post_json(resolved_base_url.rstrip("/") + "/stop_profile", {})
+                        trace_path = response.get("trace_path")
+                        if not trace_path:
+                            trace_path = _wait_profile_trace(resolved_base_url)
+                    except Exception as exc:
+                        profile_failed = True
+                        printer(f"[profile] failed to stop profiler: {exc}")
+                    if trace_path:
+                        printer(f"[profile] trace: {trace_path}")
+                        for record in case_records:
+                            record.config["profile_trace"] = trace_path
+                            store.save(record)
+                    else:
+                        profile_failed = True
+                        printer("[profile] trace path not reported by server")
+                _aggregate_case_records(bench_dir, case_records, printer)
         finally:
             if controller is not None:
                 controller.stop()
+
+    if records:
+        model_name = records[0].meta.model
+        manifest = _write_manifest(
+            bench_dir,
+            experiment_id=experiment_id,
+            profile=profile,
+            mode=profile.mode,
+            label=label,
+            tags=tags,
+            notes=notes,
+            repeats_count=repeats,
+            model=model_name,
+            records=records,
+            baseline_selector=baseline_experiment,
+        )
+    else:
+        manifest = None
+
+    if baseline_experiment is not None:
+        baseline_id = (
+            experiments.resolve_experiment_id(
+                store, baseline_experiment, exclude_experiment_id=experiment_id
+            )
+            if records
+            else None
+        )
+        if baseline_id is None:
+            failed_compare = True
+            printer(f"baseline experiment not found (selector={baseline_experiment})")
+        else:
+            if manifest is not None:
+                manifest["baseline_experiment_id"] = baseline_id
+                experiments.write_experiment_manifest(bench_dir, manifest)
+            try:
+                experiment_result = experiments.compare_experiments(
+                    store, baseline_id, experiment_id, thresholds
+                )
+            except Exception as exc:
+                failed_compare = True
+                printer(f"experiment compare failed: {exc}")
+            else:
+                printer(experiments.format_experiment_compare(experiment_result))
+                if append_log:
+                    insert_log_entry(
+                        Path(log_path),
+                        log_stage,
+                        _format_experiment_log_entry(
+                            experiment_result,
+                            profile_name=profile.name,
+                            log_stage=log_stage,
+                            log_note=log_note,
+                        ),
+                    )
+                if not experiment_result.get("passed"):
+                    failed_compare = True
 
     exit_code = 0
     if not records:
@@ -833,6 +1411,10 @@ def run_profile(
     if any(record.summary.failed > 0 for record in records):
         exit_code = 1
     if failed_compare or any(not result.passed for result in comparisons):
+        exit_code = 1
+    if correctness_failed:
+        exit_code = 1
+    if profile_failed:
         exit_code = 1
     return records, comparisons, exit_code
 
@@ -934,6 +1516,29 @@ def _apply_cli_overrides(profile: Profile, args: argparse.Namespace, mode: str) 
         if args.port is not None:
             target["port"] = args.port
 
+    corr = dict(profile.correctness or {})
+    if getattr(args, "correctness_check", None) is not None:
+        corr["mode"] = args.correctness_check
+    for attr, key in (
+        ("correctness_limit", "limit"),
+        ("correctness_max_tokens", "max_tokens"),
+        ("correctness_concurrency", "concurrency"),
+        ("correctness_timeout", "timeout_s"),
+        ("correctness_logits_tol", "logits_tolerance"),
+        ("correctness_golden_path", "golden_path"),
+        ("correctness_offline_model", "offline_model"),
+        ("correctness_offline_num_pages", "offline_num_pages"),
+        ("correctness_offline_device", "offline_device"),
+        ("correctness_offline_dtype", "offline_dtype"),
+    ):
+        value = getattr(args, attr, None)
+        if value is not None:
+            corr[key] = value
+    if getattr(args, "force_bench", False):
+        corr["force_bench"] = True
+    if corr:
+        profile.correctness = corr
+
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="统一 Bench Runner：profile / 矩阵 / 基线对比")
@@ -947,6 +1552,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--repeats", type=int, default=None)
     parser.add_argument("--experiment-id", default=None)
     parser.add_argument("--baseline", default=None, help="baseline run_id 或 latest")
+    parser.add_argument(
+        "--baseline-experiment",
+        default=None,
+        help="baseline experiment_id 或 latest[:profile]（按 case 匹配整个实验）",
+    )
     parser.add_argument("--latency-threshold", type=float, default=0.10)
     parser.add_argument("--throughput-threshold", type=float, default=0.10)
     parser.add_argument("--model", default=None)
@@ -988,6 +1598,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--slo", default=None)
     parser.add_argument("--sample-interval", type=float, default=None)
     parser.add_argument("--timeout", type=float, default=None)
+    parser.add_argument(
+        "--correctness-check",
+        choices=correctness.CORRECTNESS_MODES,
+        default=None,
+        help="正确性门禁：golden / serving-offline / outputs / none",
+    )
+    parser.add_argument("--correctness-limit", type=int, default=None)
+    parser.add_argument("--correctness-max-tokens", type=int, default=None)
+    parser.add_argument("--correctness-concurrency", type=int, default=None)
+    parser.add_argument("--correctness-timeout", type=float, default=None)
+    parser.add_argument("--correctness-logits-tol", type=float, default=None)
+    parser.add_argument("--correctness-golden-path", default=None)
+    parser.add_argument("--correctness-offline-model", default=None)
+    parser.add_argument("--correctness-offline-num-pages", type=int, default=None)
+    parser.add_argument("--correctness-offline-device", default=None)
+    parser.add_argument("--correctness-offline-dtype", default=None)
+    parser.add_argument("--force-bench", action="store_true")
+    parser.add_argument(
+        "--profile-trace-dir",
+        default=None,
+        help="服务化压测时对首个 case 启停 scheduler profiler 并导出 trace",
+    )
     parser.add_argument("--append-log", action="store_true")
     parser.add_argument("--log-path", type=Path, default=Path("experiments/log.md"))
     parser.add_argument("--log-stage", type=int, default=6)
@@ -1013,6 +1645,7 @@ def main(argv: list[str] | None = None) -> int:
             extra_tags=list(args.tag),
             repeats=args.repeats,
             baseline=args.baseline,
+            baseline_experiment=args.baseline_experiment,
             latency_threshold=args.latency_threshold,
             throughput_threshold=args.throughput_threshold,
             append_log=args.append_log,
@@ -1020,6 +1653,7 @@ def main(argv: list[str] | None = None) -> int:
             log_stage=args.log_stage,
             log_note=args.log_note,
             experiment_id=args.experiment_id,
+            profile_trace_dir=args.profile_trace_dir,
         )
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)

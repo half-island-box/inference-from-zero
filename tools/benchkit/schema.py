@@ -72,6 +72,7 @@ class MetricSummary:
     kv: dict[str, Any] = field(default_factory=dict)
     memory: dict[str, Any] = field(default_factory=dict)
     prefix_cache: dict[str, Any] | None = None
+    one_batch: dict[str, Any] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -118,6 +119,10 @@ class RunRecord:
     workload: dict[str, Any] = field(default_factory=dict)
     engine: dict[str, Any] = field(default_factory=dict)
     environment: dict[str, Any] = field(default_factory=dict)
+    repeat_index: int = 0
+    repeat_count: int = 1
+    variance_warnings: list[str] = field(default_factory=list)
+    correctness_outputs: list[dict[str, Any]] = field(default_factory=list)
     schema_version: int = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -135,6 +140,10 @@ class RunRecord:
             "requests": [req.to_dict() for req in self.requests],
             "server_stats": self.server_stats,
             "correctness": self.correctness,
+            "repeat_index": self.repeat_index,
+            "repeat_count": self.repeat_count,
+            "variance_warnings": list(self.variance_warnings),
+            "correctness_outputs": list(self.correctness_outputs),
         }
 
     @classmethod
@@ -155,6 +164,10 @@ class RunRecord:
             workload=dict(data.get("workload") or {}),
             engine=dict(data.get("engine") or {}),
             environment=dict(data.get("environment") or {}),
+            repeat_index=int(data.get("repeat_index", 0) or 0),
+            repeat_count=int(data.get("repeat_count", 1) or 1),
+            variance_warnings=[str(item) for item in data.get("variance_warnings") or []],
+            correctness_outputs=list(data.get("correctness_outputs") or []),
         )
 
     def to_json(self, indent: int = 2) -> str:

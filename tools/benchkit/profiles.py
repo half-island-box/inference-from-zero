@@ -162,6 +162,32 @@ BUILTIN_PROFILES: dict[str, dict[str, Any]] = {
         "repeats": 1,
         "tags": ["prefix_cache"],
     },
+    "one_batch": {
+        "description": "固定形状单 batch 微基准：prefill/decode 单步延迟",
+        "mode": "one_batch",
+        "engine": {
+            "model": "Qwen/Qwen3-0.6B",
+            "model_source": "modelscope",
+            "device": "cuda",
+            "dtype": "bfloat16",
+            "page_size": 16,
+            "cache_type": "naive",
+            "max_running_req": 64,
+            "attention_backend": "torch",
+            "max_extend_tokens": 8192,
+            "memory_ratio": 0.9,
+            "sched_policy": "prefill_first",
+        },
+        "workload": {
+            "batch_sizes": [1, 4, 16, 32],
+            "input_len": 1024,
+            "output_len": 32,
+            "warmup": 1,
+            "seed": 0,
+        },
+        "repeats": 1,
+        "tags": ["one_batch"],
+    },
     "offline": {
         "description": "离线引擎基准（同一 RunRecord schema）",
         "mode": "offline",
@@ -199,6 +225,7 @@ class Profile:
     engine: dict[str, Any] = field(default_factory=dict)
     repeats: int = 1
     tags: list[str] = field(default_factory=list)
+    correctness: dict[str, Any] = field(default_factory=dict)
 
     @property
     def server(self) -> dict[str, Any]:
@@ -232,12 +259,13 @@ class Profile:
             engine=engine,
             repeats=int(data.get("repeats", 1)),
             tags=[str(tag) for tag in data.get("tags") or []],
+            correctness=dict(data.get("correctness") or {}),
         )
         profile.validate()
         return profile
 
     def validate(self) -> None:
-        if self.mode not in ("serving", "offline"):
+        if self.mode not in ("serving", "offline", "one_batch"):
             raise ValueError(f"unknown profile mode: {self.mode!r}")
         if self.repeats < 1:
             raise ValueError("repeats must be >= 1")

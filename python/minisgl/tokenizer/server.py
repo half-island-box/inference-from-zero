@@ -17,6 +17,8 @@ from minisgl.message import (
     BatchTokenizerMsg,
     DetokenizeMsg,
     ExitMsg,
+    ProfileBackendMsg,
+    ProfileMsg,
     TokenizeMsg,
     UserMsg,
     UserReply,
@@ -71,8 +73,15 @@ def tokenize_worker(
             detokenize_msgs = [m for m in pending if isinstance(m, DetokenizeMsg)]
             tokenize_msgs = [m for m in pending if isinstance(m, TokenizeMsg)]
             abort_msgs = [m for m in pending if isinstance(m, AbortMsg)]
+            profile_msgs = [m for m in pending if isinstance(m, ProfileMsg)]
             exit_msgs = [m for m in pending if isinstance(m, ExitMsg)]
-            known = len(detokenize_msgs) + len(tokenize_msgs) + len(abort_msgs) + len(exit_msgs)
+            known = (
+                len(detokenize_msgs)
+                + len(tokenize_msgs)
+                + len(abort_msgs)
+                + len(profile_msgs)
+                + len(exit_msgs)
+            )
             if known != len(pending):
                 logger.error("Unknown message types: %s", [type(m) for m in pending])
                 raise NotImplementedError
@@ -107,6 +116,16 @@ def tokenize_worker(
                 _send_maybe_batch(
                     send_backend,
                     [AbortBackendMsg(uid=msg.uid) for msg in abort_msgs],
+                    BatchBackendMsg,
+                )
+
+            if profile_msgs:
+                _send_maybe_batch(
+                    send_backend,
+                    [
+                        ProfileBackendMsg(action=msg.action, trace_dir=msg.trace_dir)
+                        for msg in profile_msgs
+                    ],
                     BatchBackendMsg,
                 )
 

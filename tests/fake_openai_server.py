@@ -96,7 +96,7 @@ def _make_handler(state: FakeServerState) -> type[BaseHTTPRequestHandler]:
                     self.end_headers()
                     self.wfile.write(b"boom")
                     return
-                if state.mode == "json":
+                if state.mode == "json" or payload.get("stream") is False:
                     self._send_json(payload)
                     return
                 self._send_stream(payload)

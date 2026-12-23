@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -22,6 +24,7 @@ from minisgl.message import (
     BaseBackendMsg,
     BatchBackendMsg,
     ExitMsg,
+    ProfileBackendMsg,
     UserMsg,
 )
 from minisgl.metrics import SchedulerStats
@@ -52,6 +55,7 @@ class Scheduler:
         model_id: str = "unknown",
         memory_ratio: float | None = None,
         num_pages_override: int | None = None,
+        profile_dir: str = "out/profiles",
     ) -> None:
         if sched_policy not in SCHED_POLICIES:
             raise ValueError(f"sched_policy must be one of {SCHED_POLICIES}, got {sched_policy!r}")
@@ -69,6 +73,10 @@ class Scheduler:
         self.model_id = model_id
         self.memory_ratio = memory_ratio
         self.num_pages_override = num_pages_override
+        self.profile_dir = profile_dir
+        self._profiler: Any = None
+        self._profiler_active = False
+        self._last_profile_trace: str | None = None
         self.stats = SchedulerStats()
 
         self.table_manager = TableManager(engine.max_running_req, engine.page_table)
@@ -181,7 +189,58 @@ class Scheduler:
                 # 通知 detokenizer 清理 uid 状态，并让前端挂起的流正常结束
                 self.result_sink([(msg.uid, self.eos_token_id or 0, True, True)])
             return
+        if isinstance(msg, ProfileBackendMsg):
+            try:
+                if msg.action == "start":
+                    self.start_profile(msg.trace_dir)
+                elif msg.action == "stop":
+                    self.stop_profile()
+                else:
+                    raise ValueError(f"unknown profile action: {msg.action!r}")
+            except Exception:
+                logging.getLogger(__name__).exception("profile control failed")
+            return
         raise NotImplementedError(f"unknown backend message: {type(msg)!r}")
+
+    # ------------------------------------------------------------------ profiler
+    def start_profile(self, trace_dir: str | None = None) -> str:
+        if self._profiler is not None:
+            raise RuntimeError("profiler is already active")
+        import torch
+        from torch.profiler import ProfilerActivity, profile
+
+        activities = [ProfilerActivity.CPU]
+        if torch.cuda.is_available():
+            activities.append(ProfilerActivity.CUDA)
+        profiler = profile(activities=activities, record_shapes=False, with_stack=False)
+        profiler.__enter__()
+        self._profiler = profiler
+        self._profile_dir = Path(trace_dir or self.profile_dir)
+        self._profiler_active = True
+        return str(self._profile_dir)
+
+    def stop_profile(self) -> str | None:
+        if self._profiler is None:
+            return self._last_profile_trace
+        profiler = self._profiler
+        exit_error: BaseException | None = None
+        try:
+            profiler.__exit__(None, None, None)
+        except BaseException as exc:  # pragma: no cover - 取决于 torch 版本
+            exit_error = exc
+        self._profiler = None
+        self._profiler_active = False
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        trace_path = self._profile_dir / f"server-{stamp}.json"
+        trace_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            profiler.export_chrome_trace(str(trace_path))
+            self._last_profile_trace = str(trace_path)
+        except Exception:
+            logging.getLogger(__name__).exception("failed to export profile trace")
+        if exit_error is not None:
+            raise exit_error
+        return self._last_profile_trace
 
     # ------------------------------------------------------------------ 主循环
     def _schedule_batch(self) -> Batch | None:
@@ -458,5 +517,7 @@ class Scheduler:
                 "gpu_memory_headroom_bytes": gpu_free,
                 "engine": engine_info,
                 "environment": environment_info,
+                "profile_active": self._profiler_active,
+                "profile_trace_path": self._last_profile_trace,
             },
         )

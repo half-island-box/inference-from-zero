@@ -110,6 +110,22 @@ class ConsoleBackend:
     ) -> dict[str, Any]:
         return self.catalog.compare(baseline, candidate, thresholds)
 
+    def list_experiments(self) -> list[dict[str, Any]]:
+        return self.catalog.list_experiments()
+
+    def get_experiment(self, experiment_id: str) -> dict[str, Any] | None:
+        return self.catalog.get_experiment(experiment_id)
+
+    def compare_experiments(
+        self,
+        baseline_experiment: str,
+        candidate_experiment: str,
+        thresholds: RegressionThresholds | None = None,
+    ) -> dict[str, Any]:
+        return self.catalog.compare_experiments(
+            baseline_experiment, candidate_experiment, thresholds
+        )
+
     def health(self) -> dict[str, Any]:
         return {
             "status": "ok",
@@ -228,6 +244,44 @@ def create_app(bench_dir: str | Path = "out") -> FastAPI:
                 throughput_pct=throughput_threshold,
             ),
         )
+
+    @app.get("/api/experiments")
+    def api_experiments() -> list[dict[str, Any]]:
+        return backend.list_experiments()
+
+    @app.get("/api/experiments/{experiment_id}")
+    def api_experiment_detail(experiment_id: str) -> dict[str, Any]:
+        detail = backend.get_experiment(experiment_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail=f"experiment not found: {experiment_id}")
+        return detail
+
+    @app.get("/api/compare_experiments")
+    def api_compare_experiments(
+        baseline_experiment: str = Query(..., description="baseline experiment_id"),
+        candidate_experiment: str = Query(..., description="candidate experiment_id"),
+        latency_threshold: float = Query(default=0.10, ge=0.0),
+        throughput_threshold: float = Query(default=0.10, ge=0.0),
+    ) -> dict[str, Any]:
+        if backend.get_experiment(baseline_experiment) is None:
+            raise HTTPException(
+                status_code=404, detail=f"baseline experiment not found: {baseline_experiment}"
+            )
+        if backend.get_experiment(candidate_experiment) is None:
+            raise HTTPException(
+                status_code=404, detail=f"candidate experiment not found: {candidate_experiment}"
+            )
+        try:
+            return backend.compare_experiments(
+                baseline_experiment,
+                candidate_experiment,
+                RegressionThresholds(
+                    latency_pct=latency_threshold,
+                    throughput_pct=throughput_threshold,
+                ),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/")
     def index() -> FileResponse:

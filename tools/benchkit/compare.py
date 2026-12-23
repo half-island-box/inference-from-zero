@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from tools.benchkit.store import RunStore
 
 # 这些配置只影响运行位置/输出路径，不参与基线匹配
-VOLATILE_CONFIG_KEYS = frozenset({"base_url", "server_log", "repeat_index"})
+VOLATILE_CONFIG_KEYS = frozenset({"base_url", "server_log", "repeat_index", "repeats"})
 _SERVER_VOLATILE_KEYS = frozenset({"host", "port", "startup_timeout", "silent_output", "log_level"})
 
 
@@ -57,6 +57,23 @@ def _goodput_rps(summary: MetricSummary) -> float | None:
     return float(value) if value is not None else None
 
 
+def _one_batch_stat(key: str, stat: str = "median") -> Callable[[MetricSummary], float | None]:
+    def getter(summary: MetricSummary) -> float | None:
+        data = summary.one_batch or {}
+        value = (data.get(key) or {}).get(stat)
+        return float(value) if isinstance(value, (int, float)) else None
+
+    return getter
+
+
+def _one_batch_scalar(key: str) -> Callable[[MetricSummary], float | None]:
+    def getter(summary: MetricSummary) -> float | None:
+        value = (summary.one_batch or {}).get(key)
+        return float(value) if isinstance(value, (int, float)) else None
+
+    return getter
+
+
 METRIC_SPECS: tuple[MetricSpec, ...] = (
     MetricSpec("ttft_p50_ms", "latency", "lower", _pct_metric("ttft_ms", "p50")),
     MetricSpec("ttft_p99_ms", "latency", "lower", _pct_metric("ttft_ms", "p99")),
@@ -97,6 +114,30 @@ METRIC_SPECS: tuple[MetricSpec, ...] = (
         lambda summary: float(summary.failed),
     ),
     MetricSpec("peak_memory_gb", "info", "lower", _scalar_metric("peak_memory_gb")),
+    MetricSpec(
+        "one_batch_prefill_ms",
+        "latency",
+        "lower",
+        _one_batch_stat("prefill_ms", "median"),
+    ),
+    MetricSpec(
+        "one_batch_prefill_tokens_per_s",
+        "throughput",
+        "higher",
+        _one_batch_scalar("prefill_tokens_per_s"),
+    ),
+    MetricSpec(
+        "one_batch_decode_step_ms",
+        "latency",
+        "lower",
+        _one_batch_stat("decode_step_ms", "median"),
+    ),
+    MetricSpec(
+        "one_batch_decode_tokens_per_s",
+        "throughput",
+        "higher",
+        _one_batch_scalar("decode_tokens_per_s"),
+    ),
 )
 
 
@@ -134,6 +175,9 @@ class CompareResult:
     regressions: list[str] = field(default_factory=list)
     config_diff: dict[str, dict[str, Any]] = field(default_factory=dict)
     thresholds: RegressionThresholds = field(default_factory=RegressionThresholds)
+    baseline_repeats: int = 1
+    candidate_repeats: int = 1
+    variance_warnings: list[str] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -153,6 +197,9 @@ class CompareResult:
             },
             "config_diff": self.config_diff,
             "metrics": [metric.to_dict() for metric in self.metrics],
+            "baseline_repeats": self.baseline_repeats,
+            "candidate_repeats": self.candidate_repeats,
+            "variance_warnings": list(self.variance_warnings),
         }
 
 
@@ -226,8 +273,18 @@ def compare_runs(
             f"mode mismatch: baseline={baseline.meta.mode!r} candidate={candidate.meta.mode!r}"
         )
     result.config_diff = config_diff(baseline.config, candidate.config)
+    result.baseline_repeats = int(getattr(baseline, "repeat_count", 1) or 1)
+    result.candidate_repeats = int(getattr(candidate, "repeat_count", 1) or 1)
+    warnings: list[str] = []
+    for label, record in (("baseline", baseline), ("candidate", candidate)):
+        for item in getattr(record, "variance_warnings", []) or []:
+            warnings.append(f"{label}: {item}")
+    result.variance_warnings = warnings
 
+    has_one_batch = bool(baseline.summary.one_batch or candidate.summary.one_batch)
     for spec in METRIC_SPECS:
+        if spec.name.startswith("one_batch_") and not has_one_batch:
+            continue
         base_value = spec.getter(baseline.summary)
         cand_value = spec.getter(candidate.summary)
         delta = (
@@ -322,17 +379,91 @@ def format_compare_table(result: CompareResult) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="对比两个 bench run 并判定回归")
+    parser = argparse.ArgumentParser(description="对比两个 bench run / experiment 并判定回归")
     parser.add_argument("--bench-dir", type=Path, default=Path("out/bench"))
-    parser.add_argument("--baseline", required=True, help="baseline run_id 或 latest")
-    parser.add_argument("--candidate", required=True, help="candidate run_id")
+    parser.add_argument("--baseline", default=None, help="baseline run_id 或 latest")
+    parser.add_argument("--candidate", default=None, help="candidate run_id")
+    parser.add_argument(
+        "--baseline-experiment", default=None, help="baseline experiment_id 或 latest"
+    )
+    parser.add_argument("--candidate-experiment", default=None, help="candidate experiment_id")
+    parser.add_argument("--list-experiments", action="store_true")
     parser.add_argument("--latency-threshold", type=float, default=0.10)
     parser.add_argument("--throughput-threshold", type=float, default=0.10)
+    parser.add_argument("--append-log", action="store_true")
+    parser.add_argument("--log-path", type=Path, default=Path("experiments/log.md"))
+    parser.add_argument("--log-stage", type=int, default=6)
+    parser.add_argument("--log-note", default="待填")
     args = parser.parse_args(argv)
 
+    from tools.benchkit import experiments
     from tools.benchkit.store import RunStore
+    from tools.logbook import git_commit, insert_log_entry
 
     store = RunStore(args.bench_dir)
+    thresholds = RegressionThresholds(args.latency_threshold, args.throughput_threshold)
+    if args.list_experiments:
+        items = experiments.list_experiments(store)
+        if not items:
+            print("no experiments found")
+            return 0
+        for item in items:
+            print(
+                f"{item['experiment_id']}  created={item['created_at']} "
+                f"profile={item.get('profile') or '-'} mode={item.get('mode')} "
+                f"cases={item.get('case_count')} runs={item.get('run_count')} "
+                f"model={item.get('model')}"
+            )
+        return 0
+
+    exp_mode = bool(args.baseline_experiment or args.candidate_experiment)
+    run_mode = bool(args.baseline or args.candidate)
+    if exp_mode and run_mode:
+        print("error: run compare and experiment compare flags cannot be mixed")
+        return 1
+    if exp_mode:
+        if not args.baseline_experiment or not args.candidate_experiment:
+            print("error: both --baseline-experiment and --candidate-experiment are required")
+            return 1
+        baseline_id = (
+            experiments.resolve_experiment_id(store, args.baseline_experiment)
+            if args.baseline_experiment == "latest"
+            or args.baseline_experiment.startswith("latest:")
+            else args.baseline_experiment
+        )
+        if baseline_id is None:
+            print(f"baseline experiment not found: {args.baseline_experiment}")
+            return 1
+        try:
+            exp_result = experiments.compare_experiments(
+                store, baseline_id, args.candidate_experiment, thresholds
+            )
+        except Exception as exc:
+            print(f"experiment compare failed: {exc}")
+            return 1
+        print(experiments.format_experiment_compare(exp_result))
+        if args.append_log:
+            status = "PASS" if exp_result.get("passed") else "FAIL"
+            entry = "\n".join(
+                [
+                    f"### {__import__('datetime').date.today().isoformat()} — Experiment Compare （阶段 {args.log_stage}）",
+                    "",
+                    f"- commit: `{git_commit()}`",
+                    f"- baseline_experiment_id: `{exp_result.get('baseline_experiment_id')}`",
+                    f"- candidate_experiment_id: `{exp_result.get('candidate_experiment_id')}`",
+                    f"- matched_cases: {len(exp_result.get('matched_cases') or [])}",
+                    f"- status: {status}",
+                    "",
+                    f"- 结论 / 下一步: {args.log_note}",
+                    "",
+                ]
+            )
+            insert_log_entry(Path(args.log_path), args.log_stage, entry)
+        return int(exp_result.get("exit_code", 0 if exp_result.get("passed") else 1))
+
+    if not args.baseline or not args.candidate:
+        print("error: --baseline and --candidate are required for run compare")
+        return 1
     candidate = store.get(args.candidate)
     if candidate is None:
         print(f"candidate run not found: {args.candidate}")
@@ -344,12 +475,23 @@ def main(argv: list[str] | None = None) -> int:
     if baseline is None:
         print(f"baseline run not found: {args.baseline}")
         return 1
-    result = compare_runs(
-        baseline,
-        candidate,
-        RegressionThresholds(args.latency_threshold, args.throughput_threshold),
-    )
+    result = compare_runs(baseline, candidate, thresholds)
     print(format_compare_table(result))
+    if args.append_log:
+        status = "PASS" if result.passed else "FAIL"
+        entry = "\n".join(
+            [
+                f"### {__import__('datetime').date.today().isoformat()} — Bench Compare （阶段 {args.log_stage}）",
+                "",
+                f"- commit: `{git_commit()}`",
+                f"- baseline_run_id: `{result.baseline_run_id}` candidate_run_id: `{result.candidate_run_id}`",
+                f"- status: {status} regressions={result.regressions or 'none'}",
+                "",
+                f"- 结论 / 下一步: {args.log_note}",
+                "",
+            ]
+        )
+        insert_log_entry(Path(args.log_path), args.log_stage, entry)
     return 0 if result.passed else 1
 
 

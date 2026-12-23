@@ -65,6 +65,11 @@ _ALL_COLUMNS: dict[str, str] = {
     "memory_ratio": "REAL",
     "num_pages": "INTEGER",
     "token_capacity": "INTEGER",
+    "repeat_index": "INTEGER NOT NULL DEFAULT 0",
+    "repeat_count": "INTEGER NOT NULL DEFAULT 1",
+    "one_batch_prefill_ms": "REAL",
+    "one_batch_decode_step_ms": "REAL",
+    "one_batch_decode_tokens_per_s": "REAL",
 }
 
 _DDL = (
@@ -143,6 +148,17 @@ def _extract_dimensions(record: RunRecord) -> dict[str, Any]:
         "prefill_throughput_tok_s": summary.prefill_throughput_tok_s,
         "kv_utilization_peak": (summary.kv or {}).get("utilization_peak"),
         "gpu_headroom_gb": (summary.memory or {}).get("gpu_headroom_gb"),
+        "one_batch_prefill_ms": (
+            (summary.one_batch.get("prefill_ms") or {}).get("median") if summary.one_batch else None
+        ),
+        "one_batch_decode_step_ms": (
+            (summary.one_batch.get("decode_step_ms") or {}).get("median")
+            if summary.one_batch
+            else None
+        ),
+        "one_batch_decode_tokens_per_s": (
+            summary.one_batch.get("decode_tokens_per_s") if summary.one_batch else None
+        ),
     }
 
 
@@ -198,6 +214,9 @@ class RunStore:
             "engine": record.engine,
             "environment": record.environment,
             "correctness": record.correctness,
+            "repeat_index": record.repeat_index,
+            "repeat_count": record.repeat_count,
+            "variance_warnings": list(record.variance_warnings),
         }
         (artifact_dir / "config.json").write_text(
             json.dumps(config_payload, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -210,6 +229,9 @@ class RunStore:
         )
         (artifact_dir / "server_stats.jsonl").write_text(
             "".join(_dump(item) + "\n" for item in record.server_stats), encoding="utf-8"
+        )
+        (artifact_dir / "correctness_outputs.jsonl").write_text(
+            "".join(_dump(item) + "\n" for item in record.correctness_outputs), encoding="utf-8"
         )
 
         summary = record.summary
@@ -270,6 +292,11 @@ class RunStore:
             "memory_ratio": dimensions["memory_ratio"],
             "num_pages": dimensions["num_pages"],
             "token_capacity": dimensions["token_capacity"],
+            "repeat_index": record.repeat_index,
+            "repeat_count": record.repeat_count,
+            "one_batch_prefill_ms": dimensions["one_batch_prefill_ms"],
+            "one_batch_decode_step_ms": dimensions["one_batch_decode_step_ms"],
+            "one_batch_decode_tokens_per_s": dimensions["one_batch_decode_tokens_per_s"],
         }
         columns = ", ".join(row)
         placeholders = ", ".join("?" for _ in row)
@@ -307,6 +334,13 @@ class RunStore:
                 if line.strip():
                     server_stats.append(json.loads(line))
 
+        correctness_outputs: list[dict[str, Any]] = []
+        outputs_path = artifact_dir / "correctness_outputs.jsonl"
+        if outputs_path.exists():
+            for line in outputs_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    correctness_outputs.append(json.loads(line))
+
         return RunRecord(
             schema_version=int(config_payload.get("schema_version", SCHEMA_VERSION)),
             meta=RunMeta.from_dict(config_payload.get("meta") or {}),
@@ -320,6 +354,10 @@ class RunStore:
             workload=dict(config_payload.get("workload") or {}),
             engine=dict(config_payload.get("engine") or {}),
             environment=dict(config_payload.get("environment") or {}),
+            repeat_index=int(config_payload.get("repeat_index", 0) or 0),
+            repeat_count=int(config_payload.get("repeat_count", 1) or 1),
+            variance_warnings=[str(item) for item in config_payload.get("variance_warnings") or []],
+            correctness_outputs=correctness_outputs,
         )
 
     def list_runs(

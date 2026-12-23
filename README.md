@@ -360,6 +360,11 @@ P4 Web 控制台：
 - `console/static/`：原生 JS + SVG 单页（Runs 列表过滤 / Run 详情 KPI 与图表 / Compare 对比视图，Compare 同样支持模型/Label/Mode/来源/类型/Tag/Commit 筛选，仅展示可比较的 candidate，并展示两份数据的模型/Label/Mode/来源/类型差异与统计口径差异），零外部依赖、浅色与深色主题；
 - Legacy JSON 只读适配：`tools/benchkit/adapters.py` + `console/catalog.py` 自动识别 `out/bench/*_hf.json` 与 `out/*/model/golden.json`（golden 仅正确性、paged decode_only、continuous 全 timing 推导标注），支持来源/类型过滤、Cases 明细与 token 级正确性对比；`logits.npz` 仅显示文件大小不加载。
 - Schema v2（`tools/benchkit/spec.py`）：RunRecord 记录工作量形态（scenario/并发/长度/共享前缀/cache_state）、注意力后端、KV Cache 管理与容量、显存预算/headroom、调度器模式/策略、并行方式、模型/KV 量化、CUDA Graph、实验 `experiment_id/case_id/sweep_axis`；内置 `interactive / long_context / concurrency_sweep / prefix_cache` profile；服务端新增 `/api/engine`、`/stats` 扩展、`--sched-policy`、请求级 `cached_prompt_tokens`；指标新增 p95、prompt/prefill 吞吐、KV 峰值利用率、显存 headroom、冷/热前缀 TTFT。控制台 Runs/Compare 按引擎组件分组筛选与差异展示，并在工作负载/模型不一致时给出公平性提示。详见 [docs/bench-engine-dimensions-plan.zh-CN.md](docs/bench-engine-dimensions-plan.zh-CN.md)。
+- GPU 验证工具补齐（详见 [docs/gpu-validation-workflow.zh-CN.md](docs/gpu-validation-workflow.zh-CN.md)）：
+  - 重复聚合 `tools/benchkit/repeats.py`：`--repeats N` 共享 `case_id`、写 `aggregates/<experiment_id>/<case_id>.json`（median/mean/min/max/std/cv），Compare 使用中位数并提示方差；
+  - 实验级对比 `tools/benchkit/experiments.py`：manifest `experiments/<exp>.json`、`--baseline-experiment <id|latest[:profile]>` 按 `case_id` 自动配对、`compare --list-experiments`，控制台 Compare 支持实验聚合模式（`/api/experiments`、`/api/compare_experiments`）；
+  - 正确性门禁 `tools/benchkit/correctness.py`：runner `--correctness-check {golden,serving-offline,outputs}` 写入 `RunRecord.correctness` 与 `correctness_outputs.jsonl`，失败默认跳过性能并退出 1，Compare 自动做输出级比对；
+  - 单 batch 微基准 `tools/benchkit/one_batch.py`（及 `--profile one_batch`）与 profiler 钩子：`/start_profile`、`/stop_profile`、runner/one_batch `--profile-trace-dir` 导出 chrome trace。
 
 ```bash
 uv pip install -e ".[dev]" --torch-backend=cu128   # 已包含 aiohttp
@@ -385,6 +390,24 @@ python -m tools.benchkit.runner --profile concurrency_sweep --append-log --log-s
 python -m tools.benchkit.runner --profile prefix_cache --append-log --log-stage 6
 python -m tools.benchkit.compare --bench-dir out/bench --baseline latest --candidate <run_id>
 
+# 重复聚合 / 实验级 baseline / 正确性门禁 / 单 batch 微基准 / profiler
+python -m tools.benchkit.runner --profile interactive --experiment-id exp-base \
+    --repeats 3 --append-log --log-stage 6
+python -m tools.benchkit.runner --profile interactive --experiment-id exp-cand \
+    --baseline-experiment exp-base --repeats 3 --append-log --log-stage 6
+python -m tools.benchkit.runner --profile offline --correctness-check golden \
+    --correctness-golden-path out/golden/Qwen__Qwen3-0.6B/golden.json \
+    --append-log --log-stage 6
+python -m tools.benchkit.runner --profile interactive --correctness-check serving-offline \
+    --base-url http://127.0.0.1:1919 --append-log --log-stage 6
+python -m tools.benchkit.runner --profile interactive --profile-trace-dir out/profiles \
+    --append-log --log-stage 6
+python -m tools.benchkit.one_batch --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --attn fi --batch-sizes 1,4,16,32 --input-len 1024 --output-len 32 \
+    --repeat 3 --profile-trace-dir out/profiles --append-log --log-stage 6
+python -m tools.benchkit.compare --bench-dir out/bench \
+    --baseline-experiment exp-base --candidate-experiment exp-cand --append-log --log-stage 6
+
 # CPU 单测（假 SSE 服务端 / 假后端 / 小模型）
 pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
        tests/test_bench_store.py tests/test_bench_client.py \
@@ -394,6 +417,9 @@ pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
        tests/test_bench_datasets.py tests/test_bench_server_ctl.py \
        tests/test_bench_compare.py tests/test_bench_offline.py \
        tests/test_bench_runner.py tests/test_bench_spec.py \
+       tests/test_bench_repeats.py tests/test_bench_experiments.py \
+       tests/test_bench_correctness.py tests/test_bench_one_batch.py \
+       tests/test_scheduler_profiler.py tests/test_console_experiments.py \
        tests/test_console_api.py tests/test_console_adapters.py -q
 ```
 

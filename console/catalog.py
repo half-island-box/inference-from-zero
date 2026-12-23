@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from tools.benchkit import experiments as experiments_mod
 from tools.benchkit.adapters import (
     artifact_to_list_row,
     compare_artifacts,
@@ -34,6 +35,8 @@ class ConsoleCatalog:
         item["source"] = "bench_store"
         item["artifact_kind"] = row.get("mode") or "serving"
         item["source_path"] = row.get("artifact_dir") or f"runs/{row.get('run_id')}"
+        item["repeat_index"] = row.get("repeat_index") or 0
+        item["repeat_count"] = row.get("repeat_count") or 1
         item["capabilities"] = {
             "timing": "full",
             "correctness": False,
@@ -260,3 +263,25 @@ class ConsoleCatalog:
         thresholds: RegressionThresholds | None = None,
     ) -> dict[str, Any]:
         return compare_artifacts(baseline, candidate, thresholds)
+
+    def list_experiments(self) -> list[dict[str, Any]]:
+        if not self.has_store:
+            return []
+        return experiments_mod.list_experiments(self._store())
+
+    def get_experiment(self, experiment_id: str) -> dict[str, Any] | None:
+        if not self.has_store:
+            return None
+        return experiments_mod.get_experiment_detail(self._store(), experiment_id)
+
+    def compare_experiments(
+        self,
+        baseline_experiment: str,
+        candidate_experiment: str,
+        thresholds: RegressionThresholds | None = None,
+    ) -> dict[str, Any]:
+        if not self.has_store:
+            raise ValueError("no bench store available")
+        return experiments_mod.compare_experiments(
+            self._store(), baseline_experiment, candidate_experiment, thresholds
+        )

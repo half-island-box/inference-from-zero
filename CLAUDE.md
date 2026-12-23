@@ -8,13 +8,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 2. 不要写太多繁杂注释，注释统一用中文，只在关键作用的代码进行注释
 3. 用户没有明确声明，不要自作主张进行改动和开发
 4. 涉及到hugging face的地方，统一替换成等效的modelscope代码
+5. 每实现一个新优化，必须按 [docs/gpu-validation-workflow.zh-CN.md](docs/gpu-validation-workflow.zh-CN.md) 执行 GPU 验证流程：Gate 0 预检 → Gate 1 正确性（GPU 测试、固定 prompt 对齐、开关 on/off 一致）→ Gate 2 性能 A/B（同环境同负载、重复实验、Compare 回归阈值与公平性检查）→ Gate 3 归因剖析 → Gate 4 归档记录；优化必须保留可关闭的开关，相关 GPU 验证/压测命令需兼容 `--append-log`，结果写入 `experiments/log.md`。
 
 ## 项目定位
 
 本仓库是**从零复现 mini-sglang 推理引擎**的工程，按 [reproduction-roadmap.zh-CN.md](reproduction-roadmap.zh-CN.md) 分 13 个阶段（阶段 0–12）推进。路线图是唯一的规格来源：每个阶段的目标、要实现的模块、验收标准、常见坑都在里面，动手前先读对应阶段。
 
 - **参考实现（只读）**：`/Users/bj/Coding/github/mini-sglang`（upstream `sgl-project/mini-sglang`，当前 `9a91cfa`）。其中 `docs/features.zh-CN.md`、`docs/structures.zh-CN.md`、`docs/reproduction-roadmap.zh-CN.md` 是本地未提交的中文文档。
-- **当前状态**：阶段 0 脚手架完成；阶段 1 最小生成器、阶段 2（`nn.Module`、KV Cache、批量前向、Paged Attention）、阶段 3（连续批处理、每请求采样、离线 LLM）、阶段 4（chunked prefill、`--sched-policy`）、阶段 5（radix 前缀缓存、`--cache-type`）、阶段 6（消息、ZMQ 多进程、Tokenizer/Detokenizer、OpenAI 兼容 API、shell）的代码与 CPU 测试完成。阶段 7 已接入 FlashInfer（`attention/fi.py`、支持 `page_size ∈ {1,16,32,64,128}`、`--attn fi|auto|prefill,decode`、`MINISGL_FLASHINFER_USE_TENSOR_CORES`）与 FlashAttention（`attention/fa.py`，基于 `sgl_kernel.flash_attn`、`--attn fa`、可与 FI 混用）；TensorRT-LLM 后端待补。阶段 1–7 的 GPU 验收仍需在 GPU 主机上运行黄金基线对比与压测。Bench 闭环 P1–P3 已完成：P1 为 `tools/benchkit/` 数据协议、异步客户端、聚合指标、SQLite 落盘与 `scripts/bench_serving.py --record`；P2 为 `python/minisgl/metrics/` 统计埋点、`/stats` + `/metrics`、真实 usage（流式 `stream_options.include_usage`）与 `tools/benchkit/sampler.py` 压测采样；P3 为统一 runner/profile 矩阵/服务启停/基线对比/离线适配/稳态吞吐；P4 为只读 Web 控制台（`console/`：Runs / Detail / Compare，Compare 支持与 Runs 相同的筛选、可比较 candidate 过滤与数据属性/口径差异展示，含 `out/**/golden.json` 与 `out/bench/*_hf.json` 只读适配与正确性对比）。Bench schema v2 已完成：`tools/benchkit/spec.py` 强类型 workload/engine spec、四场景 profile、服务端 `/api/engine` 与扩展 `/stats`、请求级 cached tokens、p95/prompt/prefill/KV/显存 headroom/冷热前缀指标、控制台按引擎组件分组筛选与 Compare 组件差异/公平性提示。方案见 `docs/bench-console-plan.zh-CN.md` 与 `docs/bench-engine-dimensions-plan.zh-CN.md`。
+- **当前状态**：阶段 0 脚手架完成；阶段 1 最小生成器、阶段 2（`nn.Module`、KV Cache、批量前向、Paged Attention）、阶段 3（连续批处理、每请求采样、离线 LLM）、阶段 4（chunked prefill、`--sched-policy`）、阶段 5（radix 前缀缓存、`--cache-type`）、阶段 6（消息、ZMQ 多进程、Tokenizer/Detokenizer、OpenAI 兼容 API、shell）的代码与 CPU 测试完成。阶段 7 已接入 FlashInfer（`attention/fi.py`、支持 `page_size ∈ {1,16,32,64,128}`、`--attn fi|auto|prefill,decode`、`MINISGL_FLASHINFER_USE_TENSOR_CORES`）与 FlashAttention（`attention/fa.py`，基于 `sgl_kernel.flash_attn`、`--attn fa`、可与 FI 混用）；TensorRT-LLM 后端待补。阶段 1–7 的 GPU 验收仍需在 GPU 主机上运行黄金基线对比与压测。Bench 闭环 P1–P3 已完成：P1 为 `tools/benchkit/` 数据协议、异步客户端、聚合指标、SQLite 落盘与 `scripts/bench_serving.py --record`；P2 为 `python/minisgl/metrics/` 统计埋点、`/stats` + `/metrics`、真实 usage（流式 `stream_options.include_usage`）与 `tools/benchkit/sampler.py` 压测采样；P3 为统一 runner/profile 矩阵/服务启停/基线对比/离线适配/稳态吞吐；P4 为只读 Web 控制台（`console/`：Runs / Detail / Compare，Compare 支持与 Runs 相同的筛选、可比较 candidate 过滤与数据属性/口径差异展示，含 `out/**/golden.json` 与 `out/bench/*_hf.json` 只读适配与正确性对比）。Bench schema v2 已完成：`tools/benchkit/spec.py` 强类型 workload/engine spec、四场景 profile、服务端 `/api/engine` 与扩展 `/stats`、请求级 cached tokens、p95/prompt/prefill/KV/显存 headroom/冷热前缀指标、控制台按引擎组件分组筛选与 Compare 组件差异/公平性提示。GPU 验证工具补齐已完成：重复聚合（aggregates + 方差提示）、实验 manifest/实验级 baseline 匹配、runner 正确性门禁（golden / serving-offline / outputs）、单 batch 微基准 `one_batch` 与 scheduler `/start_profile`/`/stop_profile` profiler 钩子，控制台支持实验聚合对比。方案见 `docs/bench-console-plan.zh-CN.md`、`docs/bench-engine-dimensions-plan.zh-CN.md` 与 `docs/gpu-validation-workflow.zh-CN.md`。
 - 代码应写在**本仓库**；参考仓库只用于卡住后对照接口和关键函数，不要整段搬运。先自己写，再 diff。
 
 ## 运行环境
@@ -49,7 +50,7 @@ scripts/generate_paged.py # 阶段 2：paged 批量生成 / 对比 / batch·长�
 scripts/generate_continuous.py # 阶段 3–5：连续批处理 / 分块预填充 / 前缀缓存生成与压测
 scripts/bench_serving.py # 阶段 6：服务端并发压测（TTFT / ITL / 吞吐，支持 --record / --append-log）
 scripts/compare_serving.py # 阶段 6：服务端与离线 LLM.generate 输出一致性对比
-tools/benchkit/            # Bench 闭环：schema / spec / client / datasets / aggregate / store / sampler / profiles / server_ctl / runner / compare / offline / adapters
+tools/benchkit/            # Bench 闭环：schema / spec / client / datasets / aggregate / store / sampler / profiles / server_ctl / runner / compare / offline / adapters / repeats / experiments / correctness / one_batch
 tools/reference_hf.py    # 黄金基线：HF greedy 生成 + logits
 tools/compare.py         # 与黄金输出对比（token 精确 / logits 容差）
 tools/bench.py           # TTFT / ITL / 吞吐 / 峰值显存
@@ -102,9 +103,16 @@ tests/test_bench_offline.py    # P3 离线引擎基准适配（CPU 小模型）
 tests/test_bench_runner.py     # P3 统一 runner 端到端（CPU 假服务/子进程）
 tests/test_console_api.py      # P4 控制台 API / 静态资源 / 前端 DOM 与语法（CPU）
 tests/test_console_adapters.py # P4 legacy JSON 只读适配与正确性对比（CPU）
+tests/test_bench_repeats.py    # GPU 验证补齐：重复实验聚合（CPU）
+tests/test_bench_experiments.py # GPU 验证补齐：实验 manifest / case 匹配 / 实验级对比（CPU）
+tests/test_bench_correctness.py # GPU 验证补齐：golden / serving-offline / outputs 正确性门禁（CPU）
+tests/test_bench_one_batch.py  # GPU 验证补齐：固定形状单 batch 微基准与 trace（CPU）
+tests/test_scheduler_profiler.py # GPU 验证补齐：scheduler profiler / profile 消息与接口（CPU）
+tests/test_console_experiments.py # 控制台实验聚合 API 与输出级正确性对比（CPU）
 tools/benchkit/adapters.py     # P4 legacy JSON 适配器（golden/paged/continuous/bench-hf）
 console/                       # P4 只读 Web 控制台（server.py + catalog.py + static/ 单页前端）
 docs/bench-console-plan.zh-CN.md # Bench 闭环与 Web 控制台方案
+docs/gpu-validation-workflow.zh-CN.md # 新优化的 GPU 验证流程（四道门）
 tests/test_model_dir.py        # 模型下载目录解析（CPU）
 tests/test_memory.py           # 显存统计绑定设备（CPU）
 experiments/log.md       # 每次实验记录
@@ -174,6 +182,27 @@ python -m tools.benchkit.runner --profile long_context --append-log --log-stage 
 python -m tools.benchkit.runner --profile concurrency_sweep --append-log --log-stage 6
 python -m tools.benchkit.runner --profile prefix_cache --append-log --log-stage 6
 python -m tools.benchkit.compare --bench-dir out/bench --baseline latest --candidate <run_id>
+# GPU 验证工具补齐：重复聚合 / 实验级 baseline / 正确性门禁 / one_batch / profiler
+python -m tools.benchkit.runner --profile interactive --experiment-id exp-base \
+    --repeats 3 --append-log --log-stage 6
+python -m tools.benchkit.runner --profile interactive --experiment-id exp-cand \
+    --baseline-experiment exp-base --repeats 3 --append-log --log-stage 6
+python -m tools.benchkit.runner --profile offline --correctness-check golden \
+    --correctness-golden-path out/golden/Qwen__Qwen3-0.6B/golden.json \
+    --append-log --log-stage 6
+python -m tools.benchkit.runner --profile interactive --correctness-check serving-offline \
+    --base-url http://127.0.0.1:1919 --append-log --log-stage 6
+python -m tools.benchkit.runner --profile interactive --profile-trace-dir out/profiles \
+    --append-log --log-stage 6
+python -m tools.benchkit.one_batch --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --attn fi --batch-sizes 1,4,16,32 --input-len 1024 --output-len 32 \
+    --repeat 3 --profile-trace-dir out/profiles --append-log --log-stage 6
+python -m tools.benchkit.compare --bench-dir out/bench --list-experiments
+python -m tools.benchkit.compare --bench-dir out/bench \
+    --baseline-experiment exp-base --candidate-experiment exp-cand --append-log --log-stage 6
+curl -X POST http://127.0.0.1:1919/start_profile -H 'Content-Type: application/json' \
+    -d '{"trace_dir":"out/profiles"}'
+curl -X POST http://127.0.0.1:1919/stop_profile
 # P4：启动只读 Web 控制台；先跑 runner 生成示例数据（--append-log 兼容）
 python -m console.server --host 127.0.0.1 --port 8000
 # 旧入口仍可用：压测落盘（SQLite + JSON）+ 采样 /stats + 追加实验日志
@@ -192,6 +221,9 @@ pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
        tests/test_bench_datasets.py tests/test_bench_server_ctl.py \
        tests/test_bench_compare.py tests/test_bench_offline.py \
        tests/test_bench_runner.py tests/test_bench_spec.py \
+       tests/test_bench_repeats.py tests/test_bench_experiments.py \
+       tests/test_bench_correctness.py tests/test_bench_one_batch.py \
+       tests/test_scheduler_profiler.py tests/test_console_experiments.py \
        tests/test_console_api.py tests/test_console_adapters.py -q
 # 阶段 6 CPU 单测（消息 / tokenizer / ZMQ / frontend / Scheduler 回调）
 pytest tests/test_message.py tests/test_tokenize.py tests/test_detokenize.py \

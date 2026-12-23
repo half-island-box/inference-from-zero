@@ -256,12 +256,27 @@
       </div>
         <div id="compare-controls" class="filters">
           <label>
+            对比模式
+            <select id="compare-mode">
+              <option value="run">单 Run</option>
+              <option value="experiment">实验聚合</option>
+            </select>
+          </label>
+          <label id="compare-baseline-label">
             Baseline
             <select id="compare-baseline"></select>
           </label>
-          <label>
+          <label id="compare-candidate-label">
             Candidate
             <select id="compare-candidate"></select>
+          </label>
+          <label id="compare-baseline-experiment-label" class="hidden">
+            Baseline 实验
+            <select id="compare-baseline-experiment"></select>
+          </label>
+          <label id="compare-candidate-experiment-label" class="hidden">
+            Candidate 实验
+            <select id="compare-candidate-experiment"></select>
           </label>
           <label>
             延迟阈值 %

@@ -26,6 +26,7 @@ from minisgl.message import (
     BaseTokenizerMsg,
     BatchFrontendMsg,
     ExitMsg,
+    ProfileMsg,
     TokenizeMsg,
     UserReply,
 )
@@ -92,6 +93,10 @@ class ModelCard(BaseModel):
 class ModelList(BaseModel):
     object: str = "list"
     data: list[ModelCard] = Field(default_factory=list)
+
+
+class ProfileRequest(BaseModel):
+    trace_dir: str | None = None
 
 
 # ---------------------------------------------------------------------- 前端状态
@@ -360,6 +365,26 @@ async def engine_info() -> dict[str, Any]:
         "environment": latest.get("environment"),
         "gpu_memory_total_bytes": latest.get("gpu_memory_total_bytes"),
         "gpu_memory_free_bytes": latest.get("gpu_memory_free_bytes"),
+    }
+
+
+@app.post("/start_profile")
+async def start_profile(req: ProfileRequest | None = None) -> dict[str, Any]:
+    state = get_global_state()
+    trace_dir = req.trace_dir if req is not None else None
+    await state.send_one(ProfileMsg(action="start", trace_dir=trace_dir))
+    return {"status": "requested", "action": "start", "trace_dir": trace_dir}
+
+
+@app.post("/stop_profile")
+async def stop_profile() -> dict[str, Any]:
+    state = get_global_state()
+    await state.send_one(ProfileMsg(action="stop"))
+    latest = state.latest_stats or {}
+    return {
+        "status": "requested",
+        "action": "stop",
+        "trace_path": latest.get("profile_trace_path"),
     }
 
 

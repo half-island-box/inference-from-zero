@@ -31,6 +31,7 @@ class OfflineConfig:
     shared_prefix: int = 0
     seed: int = 0
     slo_ms: dict[str, float] | None = None
+    record_prefill_logits: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -65,6 +66,7 @@ def build_llm(cfg: OfflineConfig) -> Any:
         cache_type=cfg.cache_type,
         attention_backend=cfg.attention_backend,
         sched_policy=cfg.sched_policy,
+        record_prefill_logits=cfg.record_prefill_logits,
         retain_states=True,
     )
 

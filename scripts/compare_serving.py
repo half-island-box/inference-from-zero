@@ -1,24 +1,6 @@
-#!/usr/bin/env python3
-"""阶段 6：对比服务端与离线 ``LLM.generate`` 的输出（greedy，逐 prompt）。
-
-服务端与离线使用同一份模型权重和 tokenizer；raw prompt 都按
-``add_special_tokens=False`` 编码，因此文本输出应完全一致。
-
-用法::
-
-    python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
-        --offline-model Qwen/Qwen3-0.6B --device cuda:1 \
-        --max-tokens 16 --append-log --log-stage 6
-"""
-
-from __future__ import annotations
-
 import argparse
 import datetime
-import http.client
-import json
 import sys
-import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -66,38 +48,6 @@ def _torch_dtype(name: str) -> Any:
     }[name]
 
 
-def _server_generate(
-    conn_info: tuple[str, str, int], prompt: str, max_tokens: int, timeout: float
-) -> str:
-    scheme, host, port = conn_info
-    conn = (
-        http.client.HTTPSConnection(host, port, timeout=timeout)
-        if scheme == "https"
-        else http.client.HTTPConnection(host, port, timeout=timeout)
-    )
-    body = json.dumps(
-        {
-            "prompt": prompt,
-            "max_tokens": max_tokens,
-            "temperature": 0.0,
-            "ignore_eos": True,
-            "stream": False,
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
-    try:
-        conn.request(
-            "POST", "/v1/chat/completions", body=body, headers={"Content-Type": "application/json"}
-        )
-        response = conn.getresponse()
-        payload = response.read()
-        if response.status != 200:
-            raise RuntimeError(f"HTTP {response.status}: {payload[:200]!r}")
-        return json.loads(payload)["choices"][0]["message"]["content"]
-    finally:
-        conn.close()
-
-
 def _version(package: str) -> str:
     try:
         import importlib.metadata as metadata
@@ -130,8 +80,9 @@ def _entry(args: argparse.Namespace, matched: int, total: int, mismatches: list[
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
-    from minisgl.core import SamplingParams
     from minisgl.llm import LLM
+
+    from tools.benchkit import correctness
 
     prompts = PROMPTS[: args.limit]
     llm = LLM(
@@ -141,36 +92,36 @@ def main(argv: list[str] | None = None) -> int:
         model_source=args.model_source,
         num_pages=args.num_pages,
     )
-    params = SamplingParams(max_tokens=args.max_tokens, ignore_eos=True)
-    offline = llm.generate(prompts, params)
-
-    parsed = urllib.parse.urlparse(args.base_url)
-    conn_info = (parsed.scheme, parsed.hostname or "127.0.0.1", parsed.port or 80)
-
-    from concurrent.futures import ThreadPoolExecutor
-
-    def run(prompt: str) -> str:
-        return _server_generate(conn_info, prompt, args.max_tokens, args.timeout)
-
-    with ThreadPoolExecutor(max_workers=max(1, args.concurrency)) as pool:
-        server_texts = list(pool.map(run, prompts))
-
-    mismatches: list[int] = []
-    for index, (result, server_text) in enumerate(zip(offline, server_texts, strict=True)):
-        if server_text != result["text"]:
-            mismatches.append(index)
-            print(
-                f"[mismatch] prompt#{index}\n  offline: {result['text']!r}\n  server : {server_text!r}"
-            )
-
-    matched = len(prompts) - len(mismatches)
-    print(f"{matched}/{len(prompts)} prompts match")
-    if args.append_log:
-        insert_log_entry(
-            args.log_path, args.log_stage, _entry(args, matched, len(prompts), mismatches)
+    cfg = correctness.CorrectnessConfig(
+        mode="serving-offline",
+        limit=args.limit,
+        max_tokens=args.max_tokens,
+        concurrency=args.concurrency,
+        timeout_s=args.timeout,
+    )
+    offline_outputs = correctness.generate_offline_outputs(llm, prompts, args.max_tokens)
+    for item in offline_outputs:
+        item.pop("_prefill_logits", None)
+    result, server_outputs = correctness.check_serving_vs_offline(
+        args.base_url, offline_outputs, cfg, prompts=prompts
+    )
+    offline_map = {str(item["id"]): item for item in offline_outputs}
+    server_map = {str(item["id"]): item for item in server_outputs}
+    for mismatch in result.get("mismatches") or []:
+        output_id = str(mismatch["id"])
+        offline_text = (offline_map.get(output_id) or {}).get("text")
+        server_text = (server_map.get(output_id) or {}).get("text")
+        print(
+            f"[mismatch] prompt#{output_id}\n  offline: {offline_text!r}\n  server : {server_text!r}"
         )
+    matched = int(result.get("matched", 0))
+    total = int(result.get("total", 0))
+    print(f"{matched}/{total} prompts match")
+    if args.append_log:
+        mismatch_ids = [str(item["id"]) for item in result.get("mismatches") or []]
+        insert_log_entry(args.log_path, args.log_stage, _entry(args, matched, total, mismatch_ids))
         print(f"appended to {args.log_path}")
-    return 0 if not mismatches else 1
+    return 0 if result.get("passed") else 1
 
 
 if __name__ == "__main__":

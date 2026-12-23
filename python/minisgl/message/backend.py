@@ -45,3 +45,11 @@ class UserMsg(BaseBackendMsg):
 @dataclass
 class AbortBackendMsg(BaseBackendMsg):
     uid: int
+
+
+@dataclass
+class ProfileBackendMsg(BaseBackendMsg):
+    """前端触发调度器 profiler 启停（trace 由 scheduler 进程导出）。"""
+
+    action: str
+    trace_dir: str | None = None

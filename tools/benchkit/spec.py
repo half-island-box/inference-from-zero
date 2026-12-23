@@ -10,6 +10,7 @@ WORKLOAD_SCENARIOS = (
     "long_context",
     "concurrency_sweep",
     "prefix_cache",
+    "one_batch",
     "custom",
 )
 CACHE_STATES = ("cold", "warm", "mixed", "none")

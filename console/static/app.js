@@ -15,6 +15,8 @@
     allRuns: [],
     runs: [],
     compareRuns: [],
+    experiments: [],
+    compareMode: "run",
     currentRunId: null,
   };
 
@@ -1008,7 +1010,15 @@
           },
         },
         [
-          el("td", { className: "run-id", text: run.run_id }),
+          el("td", { className: "run-id" }, [
+            run.run_id,
+            run.repeat_count > 1
+              ? el("span", {
+                  className: "tag",
+                  text: `×${run.repeat_count} · r${(run.repeat_index || 0) + 1}`,
+                })
+              : null,
+          ]),
           el("td", { text: run.created_at }),
           el("td", { text: run.mode }),
           el("td", {}, sourceKindCell(run)),
@@ -1071,6 +1081,7 @@
       populateAllFilterOptions();
       await applyFilters();
       await loadCompareRuns();
+      await loadExperiments();
     } catch (error) {
       $("#runs-status").textContent = `加载失败：${error.message}`;
     }
@@ -1089,6 +1100,28 @@
     const e2el = summary.e2el_ms || {};
     const goodput = summary.goodput;
     const tiles = [kpiTile("请求", `${summary.ok ?? 0} / ${summary.failed ?? 0}`, "", "ok / 失败")];
+    if (summary.one_batch) {
+      const oneBatch = summary.one_batch;
+      const prefill = oneBatch.prefill_ms || {};
+      const decode = oneBatch.decode_step_ms || {};
+      tiles.push(
+        kpiTile("Prefill 中位", fmtNum(prefill.median, 3), "ms", `p95 ${fmtNum(prefill.p95, 3)} ms`),
+        kpiTile(
+          "Prefill 吞吐",
+          fmtNum(oneBatch.prefill_tokens_per_s),
+          "tok/s",
+          `batch ${oneBatch.batch_size} · in ${oneBatch.input_len}`
+        ),
+        kpiTile("Decode 步中位", fmtNum(decode.median, 3), "ms", `p95 ${fmtNum(decode.p95, 3)} ms`),
+        kpiTile(
+          "Decode 吞吐",
+          fmtNum(oneBatch.decode_tokens_per_s),
+          "tok/s",
+          `batch ${oneBatch.batch_size} · steps ${oneBatch.decode_steps ?? 0}`
+        )
+      );
+      return tiles;
+    }
     if (timing === "none") {
       tiles.push(
         kpiTile("产物类型", run.artifact_kind || run.mode || "—", "", "无时延数据（正确性基线）"),
@@ -1182,6 +1215,26 @@
     const itl = summary.itl_ms || {};
     const tpot = summary.tpot_ms || {};
     const e2el = summary.e2el_ms || {};
+
+    if (summary.one_batch) {
+      const oneBatch = summary.one_batch;
+      const prefill = oneBatch.prefill_ms || {};
+      const decode = oneBatch.decode_step_ms || {};
+      const chart = createGroupedBarChart({
+        categories: ["Prefill", "Decode Step"],
+        series: [
+          { name: "median", color: SERIES_COLORS[0], values: [prefill.median, decode.median] },
+          { name: "p95", color: SERIES_COLORS[1], values: [prefill.p95, decode.p95] },
+        ],
+        unit: "ms",
+        valueDigits: 3,
+        title: "one_batch",
+      });
+      container.appendChild(
+        chartCard("单 Batch 步耗时", "固定形状 prefill / decode 单步延迟 (ms)", chart)
+      );
+      return;
+    }
 
     if (timing === "none") {
       container.appendChild(
@@ -1406,13 +1459,54 @@
         ])
       );
     }
+    const summary = run.summary || {};
+    if (summary.one_batch) {
+      const oneBatch = summary.one_batch;
+      const prefill = oneBatch.prefill_ms || {};
+      const decode = oneBatch.decode_step_ms || {};
+      const metricRows = [
+        ["batch_size", oneBatch.batch_size],
+        ["input_len", oneBatch.input_len],
+        ["output_len", oneBatch.output_len],
+        ["decode_steps", oneBatch.decode_steps],
+        ["repeats", oneBatch.repeats],
+        ["verified", oneBatch.verified ? "是" : "否"],
+        ["prefill_ms median", fmtNum(prefill.median, 3)],
+        ["prefill_ms p95", fmtNum(prefill.p95, 3)],
+        ["prefill_tokens_per_s", fmtNum(oneBatch.prefill_tokens_per_s, 1)],
+        ["decode_step_ms median", fmtNum(decode.median, 3)],
+        ["decode_step_ms p95", fmtNum(decode.p95, 3)],
+        ["decode_tokens_per_s", fmtNum(oneBatch.decode_tokens_per_s, 1)],
+        ["profile_trace", oneBatch.profile_trace || "—"],
+      ];
+      const table = el(
+        "table",
+        { className: "data-table" },
+        [
+          el("thead", {}, el("tr", {}, ["指标", "值"].map((c) => el("th", { text: c })))),
+          el(
+            "tbody",
+            {},
+            metricRows.map(([name, value]) =>
+              el("tr", {}, [el("td", { text: name }), el("td", { text: String(value) })])
+            )
+          ),
+        ]
+      );
+      container.appendChild(
+        el("div", { className: "card" }, [
+          el("h2", { text: "One Batch 微基准指标" }),
+          el("div", { className: "table-wrap" }, [table]),
+        ])
+      );
+    }
     const cases = run.cases || [];
     if (cases.length) container.appendChild(casesCard(cases));
     const requests = run.requests || [];
     const timing = (run.capabilities && run.capabilities.timing) || "full";
     const showRequests = requests.length > 0 && timing !== "none";
     if (!showRequests) {
-      if (!cases.length) {
+      if (!cases.length && !summary.one_batch) {
         container.appendChild(
           el("div", { className: "card" }, [
             el("h2", { text: "请求明细" }),
@@ -1498,6 +1592,11 @@
         meta.model,
         meta.label,
         meta.git_commit ? `commit ${meta.git_commit}` : null,
+        run.repeat_count > 1
+          ? `repeat ${run.repeat_index + 1}/${run.repeat_count}`
+          : null,
+        run.experiment_id ? `exp ${run.experiment_id}` : null,
+        run.case_id ? `case ${run.case_id}` : null,
       ]
         .filter(Boolean)
         .join(" · ");
@@ -1593,16 +1692,87 @@
     updateCompareAvailability();
   }
 
+  function currentCompareMode() {
+    return state.compareMode || "run";
+  }
+
+  function compareExperimentOptionLabel(exp) {
+    return `${exp.created_at || "?"} · ${exp.label || ""} · ${exp.mode || ""} · ${exp.model || ""} · ${exp.experiment_id}`;
+  }
+
+  function populateExperimentSelects() {
+    const baseSelect = $("#compare-baseline-experiment");
+    const candSelect = $("#compare-candidate-experiment");
+    const prevBase = baseSelect.value;
+    const prevCand = candSelect.value;
+    const options = state.experiments.map((exp) => ({
+      value: exp.experiment_id,
+      label: compareExperimentOptionLabel(exp),
+    }));
+    setSelectOptions(baseSelect, options, true);
+    const ids = new Set(options.map((item) => item.value));
+    if (!prevBase || !ids.has(prevBase)) {
+      const fallback = state.experiments.length >= 2 ? state.experiments[1] : state.experiments[0];
+      baseSelect.value = fallback ? fallback.experiment_id : "";
+    }
+    const candOptions = options.filter((item) => item.value !== baseSelect.value);
+    setSelectOptions(candSelect, candOptions, true);
+    if (!prevCand || !candOptions.some((item) => item.value === prevCand)) {
+      candSelect.value = candOptions.length ? candOptions[0].value : "";
+    }
+    updateCompareAvailability();
+  }
+
+  async function loadExperiments() {
+    try {
+      const experiments = await api("/api/experiments");
+      state.experiments = Array.isArray(experiments) ? experiments : [];
+    } catch (error) {
+      state.experiments = [];
+    }
+    populateExperimentSelects();
+  }
+
+  function setCompareMode(mode) {
+    state.compareMode = mode === "experiment" ? "experiment" : "run";
+    const isExp = state.compareMode === "experiment";
+    $("#compare-baseline-label").classList.toggle("hidden", isExp);
+    $("#compare-candidate-label").classList.toggle("hidden", isExp);
+    $("#compare-baseline-experiment-label").classList.toggle("hidden", !isExp);
+    $("#compare-candidate-experiment-label").classList.toggle("hidden", !isExp);
+    clear($("#compare-result"));
+    updateCompareAvailability();
+    updateCompareHint();
+    if (isExp && state.experiments.length === 0) loadExperiments();
+  }
+
   function updateCompareAvailability() {
+    if (currentCompareMode() === "experiment") {
+      const base = $("#compare-baseline-experiment").value;
+      const cand = $("#compare-candidate-experiment").value;
+      $("#compare-run").disabled = !(base && cand && base !== cand);
+      return;
+    }
     const base = $("#compare-baseline").value;
     const cand = $("#compare-candidate").value;
     $("#compare-run").disabled = !(base && cand);
   }
 
   function updateCompareHint() {
+    const status = $("#compare-status");
+    if (currentCompareMode() === "experiment") {
+      const total = state.experiments.length;
+      if (!total) {
+        status.textContent = "暂无实验聚合数据（运行带 experiment_id 的 bench 后会生成）";
+      } else if (total < 2) {
+        status.textContent = `共有 ${total} 个实验，至少需要 2 个实验才能对比`;
+      } else {
+        status.textContent = `共有 ${total} 个实验，按 case 自动匹配对比`;
+      }
+      return;
+    }
     const total = state.compareRuns.length;
     const candCount = $("#compare-candidate").options.length;
-    const status = $("#compare-status");
     if (!total) {
       status.textContent = "没有符合筛选条件的 run";
     } else if (total < 2) {
@@ -1663,6 +1833,10 @@
       goodput_request_goodput_rps: "Goodput req/s",
       failed: "失败请求数",
       peak_memory_gb: "峰值显存",
+      one_batch_prefill_ms: "One Batch Prefill 中位",
+      one_batch_prefill_tokens_per_s: "One Batch Prefill 吞吐",
+      one_batch_decode_step_ms: "One Batch Decode 步中位",
+      one_batch_decode_tokens_per_s: "One Batch Decode 吞吐",
     };
     return map[metricName] || metricName;
   }
@@ -1901,8 +2075,8 @@
     return el("div", { className: "card", style: { marginBottom: "14px" } }, children);
   }
 
-  function renderCompare(data) {
-    const container = $("#compare-result");
+  function renderCompare(data, containerNode) {
+    const container = containerNode || $("#compare-result");
     clear(container);
     const passed = Boolean(data.passed);
     const comparisonMode = data.comparison_mode || "performance";
@@ -1942,6 +2116,9 @@
       data.baseline_meta ? `baseline ${data.baseline_meta.created_at} · ${data.baseline_meta.model}` : "",
       data.candidate_meta ? `candidate ${data.candidate_meta.created_at} · ${data.candidate_meta.model}` : "",
       `阈值：延迟 ${(data.thresholds?.latency_pct ?? 0) * 100}% / 吞吐 ${(data.thresholds?.throughput_pct ?? 0) * 100}%`,
+      data.baseline_repeats > 1 || data.candidate_repeats > 1
+        ? `repeats: ${data.baseline_repeats ?? 1} vs ${data.candidate_repeats ?? 1}`
+        : "",
     ].filter(Boolean).join(" · ") });
     container.appendChild(metaLine);
 
@@ -2096,24 +2273,152 @@
     }
   }
 
+  function experimentCaseStatus(caseItem) {
+    return caseItem.passed ? badge("✓ PASS", "good") : badge("✕ FAIL", "critical");
+  }
+
+  function renderExperimentCompare(data) {
+    const container = $("#compare-result");
+    clear(container);
+    const passed = Boolean(data.passed);
+    const verdict = el("div", { className: "verdict " + (passed ? "pass" : "fail") }, [
+      el("span", { className: "verdict-status", text: passed ? "✓ PASS" : "✕ FAIL" }),
+      el("span", {
+        text: `${data.candidate_experiment_id} vs ${data.baseline_experiment_id}`,
+      }),
+      badge("实验聚合对比", "info"),
+      badge(`${(data.matched_cases || []).length} 个匹配 case`, "info"),
+    ]);
+    container.appendChild(verdict);
+    const metaLine = el("div", {
+      className: "muted status-line",
+      text: `阈值：延迟 ${(data.thresholds?.latency_pct ?? 0) * 100}% / 吞吐 ${(data.thresholds?.throughput_pct ?? 0) * 100}% · 每个 case 使用重复实验的中位数 summary 对比`,
+    });
+    container.appendChild(metaLine);
+    if ((data.missing_in_baseline || []).length) {
+      container.appendChild(
+        el("div", {
+          className: "notice warning",
+          text: `baseline 缺少 case：${data.missing_in_baseline.join(", ")}`,
+        })
+      );
+    }
+    if ((data.missing_in_candidate || []).length) {
+      container.appendChild(
+        el("div", {
+          className: "notice warning",
+          text: `candidate 缺少 case：${data.missing_in_candidate.join(", ")}`,
+        })
+      );
+    }
+    const thead = el(
+      "thead",
+      {},
+      el(
+        "tr",
+        {},
+        ["Case ID", "Repeats", "状态", "回归项", "提示", "操作"].map((c) =>
+          el("th", { text: c })
+        )
+      )
+    );
+    const tbody = el("tbody");
+    (data.matched_cases || []).forEach((caseItem) => {
+      const compareData = caseItem.compare || {};
+      const regressions = compareData.regressions || [];
+      const notes = [];
+      (caseItem.fairness_warnings || []).forEach((item) => notes.push(`公平性: ${item}`));
+      (caseItem.variance_warnings || []).forEach((item) => notes.push(`方差: ${item}`));
+      const detailRow = el("tr", { className: "hidden" }, [
+        el(
+          "td",
+          { colSpan: 6 },
+          [
+            el("div", { className: "muted", text: `baseline runs: ${(caseItem.baseline_run_ids || []).join(", ")}` }),
+            el("div", { className: "muted", text: `candidate runs: ${(caseItem.candidate_run_ids || []).join(", ")}` }),
+          ]
+        ),
+      ]);
+      let expanded = false;
+      const detailContainer = el("div");
+      detailRow.firstChild.appendChild(detailContainer);
+      const toggleBtn = el("button", {
+        className: "btn ghost",
+        type: "button",
+        text: "展开",
+        onClick: () => {
+          expanded = !expanded;
+          detailRow.classList.toggle("hidden", !expanded);
+          toggleBtn.textContent = expanded ? "收起" : "展开";
+          if (expanded && detailContainer.childNodes.length === 0) {
+            const compareNode = el("div");
+            detailContainer.appendChild(compareNode);
+            renderCompare(compareData, compareNode);
+          }
+        },
+      });
+      const tr = el("tr", {}, [
+        el("td", { className: "run-id", text: caseItem.case_id }),
+        el("td", { text: `${caseItem.baseline_repeat_count} vs ${caseItem.candidate_repeat_count}` }),
+        el("td", {}, experimentCaseStatus(caseItem)),
+        el("td", { text: regressions.length ? regressions.join(", ") : "—" }),
+        el("td", { className: "scroll-cell", text: notes.length ? notes.join("；") : "—" }),
+        el("td", {}, toggleBtn),
+      ]);
+      tbody.appendChild(tr);
+      tbody.appendChild(detailRow);
+    });
+    container.appendChild(
+      el("div", { className: "card" }, [
+        el("h2", { text: "实验 Case 对比" }),
+        el("div", { className: "table-wrap" }, [
+          el("table", { className: "data-table" }, [thead, tbody]),
+        ]),
+      ])
+    );
+  }
+
   async function runCompare() {
+    const statusEl = $("#compare-status");
+    const latencyPct = Number($("#compare-latency").value || 10);
+    const throughputPct = Number($("#compare-throughput").value || 10);
+    const params = new URLSearchParams({
+      latency_threshold: String(latencyPct / 100),
+      throughput_threshold: String(throughputPct / 100),
+    });
+    if (currentCompareMode() === "experiment") {
+      const baseExp = $("#compare-baseline-experiment").value;
+      const candExp = $("#compare-candidate-experiment").value;
+      if (!baseExp || !candExp) {
+        statusEl.textContent = "请选择 baseline 与 candidate 实验";
+        return;
+      }
+      params.set("baseline_experiment", baseExp);
+      params.set("candidate_experiment", candExp);
+      statusEl.textContent = "实验对比中…";
+      try {
+        const data = await api("/api/compare_experiments?" + params.toString());
+        statusEl.textContent = data.passed ? "实验对比完成：PASS" : "实验对比完成：FAIL";
+        renderExperimentCompare(data);
+      } catch (error) {
+        statusEl.textContent = `实验对比失败：${error.message}`;
+        clear($("#compare-result"));
+        $("#compare-result").appendChild(
+          el("div", { className: "error-box", text: String(error.message) })
+        );
+      }
+      return;
+    }
     const baseline = $("#compare-baseline").value;
     const candidate = $("#compare-candidate").value;
-    const statusEl = $("#compare-status");
     if (!baseline || !candidate) {
       statusEl.textContent = "请选择 baseline 与 candidate";
       return;
     }
-    const latencyPct = Number($("#compare-latency").value || 10);
-    const throughputPct = Number($("#compare-throughput").value || 10);
+    params.set("baseline", baseline);
+    params.set("candidate", candidate);
     statusEl.textContent = "对比中…";
     try {
-      const params = new URLSearchParams({
-        baseline,
-        candidate,
-        latency_threshold: String(latencyPct / 100),
-        throughput_threshold: String(throughputPct / 100),
-      });
       const data = await api("/api/compare?" + params.toString());
       statusEl.textContent = data.passed ? "对比完成：PASS" : "对比完成：FAIL";
       renderCompare(data);
@@ -2134,7 +2439,10 @@
     });
     $("#tab-runs").classList.toggle("active", view === "runs" || view === "detail");
     $("#tab-compare").classList.toggle("active", view === "compare");
-    if (view === "compare" && state.compareRuns.length === 0) loadCompareRuns();
+    if (view === "compare") {
+      if (state.compareRuns.length === 0) loadCompareRuns();
+      if (state.experiments.length === 0) loadExperiments();
+    }
   }
 
   function currentTheme() {
@@ -2187,13 +2495,39 @@
       loadCompareRuns();
     });
     bindFilterEvents("compare-", loadCompareRuns);
+    $("#compare-mode").addEventListener("change", (event) => {
+      setCompareMode(event.target.value);
+    });
     $("#compare-baseline").addEventListener("change", () => {
       populateCompareSelects(state.compareRuns);
       updateCompareHint();
       clear($("#compare-result"));
     });
     $("#compare-candidate").addEventListener("change", updateCompareAvailability);
+    $("#compare-baseline-experiment").addEventListener("change", () => {
+      populateExperimentSelects();
+      updateCompareHint();
+      clear($("#compare-result"));
+    });
+    $("#compare-candidate-experiment").addEventListener("change", updateCompareAvailability);
     $("#compare-swap").addEventListener("click", () => {
+      if (currentCompareMode() === "experiment") {
+        const baseExp = $("#compare-baseline-experiment");
+        const candExp = $("#compare-candidate-experiment");
+        if (!baseExp.value || !candExp.value) return;
+        const temp = baseExp.value;
+        baseExp.value = candExp.value;
+        populateExperimentSelects();
+        candExp.value = temp;
+        if (!candExp.value) {
+          const first = $("#compare-candidate-experiment option");
+          candExp.value = first ? first.value : "";
+        }
+        updateCompareAvailability();
+        updateCompareHint();
+        clear($("#compare-result"));
+        return;
+      }
       const base = $("#compare-baseline");
       const cand = $("#compare-candidate");
       if (!base.value || !cand.value) return;
