@@ -690,3 +690,53 @@ pre.json-block {
 .notice.warning {
   border-color: var(--status-warning);
 }
+
+/* Runs 分页与删除操作 */
+.pagination {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px 20px;
+  flex-wrap: wrap;
+}
+
+.pagination label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.pagination select {
+  background: var(--surface-1);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+
+.btn.danger {
+  color: var(--status-critical);
+  border-color: var(--status-critical);
+}
+
+.btn.danger:hover {
+  background: var(--status-critical);
+  color: #ffffff;
+}
+
+.run-link {
+  color: var(--series-1);
+  text-decoration: none;
+}
+
+.run-link:hover {
+  text-decoration: underline;
+}
+
+.output-text-cell {
+  max-width: 280px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

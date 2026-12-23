@@ -1,4 +1,4 @@
-"""Bench Web 控制台 API（P4）：只读读取 bench 数据（默认 out，自动识别 out/bench）并服务单页前端。"""
+"""Bench Web 控制台 API（P4）：读取 bench 数据（默认 out，自动识别 out/bench）、分页/删除记录并服务单页前端。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -102,6 +102,12 @@ class ConsoleBackend:
     def get_record(self, run_id: str) -> dict[str, Any] | None:
         return self.catalog.get_artifact(run_id)
 
+    def delete_run(self, run_id: str) -> dict[str, Any] | None:
+        return self.catalog.delete_run(run_id)
+
+    def profile_trace_path(self, run_id: str) -> Path | None:
+        return self.catalog.profile_trace_path(run_id)
+
     def compare(
         self,
         baseline: dict[str, Any],
@@ -146,6 +152,7 @@ def create_app(bench_dir: str | Path = "out") -> FastAPI:
 
     @app.get("/api/runs")
     def api_runs(
+        response: Response,
         model: str | None = Query(default=None),
         label: str | None = Query(default=None),
         mode: str | None = Query(default=None),
@@ -179,42 +186,52 @@ def create_app(bench_dir: str | Path = "out") -> FastAPI:
         num_pages: int | None = Query(default=None),
         token_capacity: int | None = Query(default=None),
         limit: int = Query(default=200, ge=1, le=2000),
+        page: int | None = Query(default=None, ge=1),
+        per_page: int | None = Query(default=None, ge=1, le=500),
     ) -> list[dict[str, Any]]:
-        return backend.list_runs(
-            model=model,
-            label=label,
-            mode=mode,
-            commit=git_commit,
-            tag=tag,
-            source=source,
-            kind=kind,
-            experiment_id=experiment_id,
-            scenario=scenario,
-            concurrency=concurrency,
-            concurrency_min=concurrency_min,
-            concurrency_max=concurrency_max,
-            input_len=input_len,
-            input_len_min=input_len_min,
-            input_len_max=input_len_max,
-            output_len=output_len,
-            cache_state=cache_state,
-            attention_backend=attention_backend,
-            kv_management=kv_management,
-            prefix_cache_type=prefix_cache_type,
-            scheduler_mode=scheduler_mode,
-            scheduler_policy=scheduler_policy,
-            parallelism_type=parallelism_type,
-            model_quant=model_quant,
-            kv_quant=kv_quant,
-            cuda_graph_enabled=cuda_graph_enabled,
-            page_size=page_size,
-            memory_ratio=memory_ratio,
-            memory_ratio_min=memory_ratio_min,
-            memory_ratio_max=memory_ratio_max,
-            num_pages=num_pages,
-            token_capacity=token_capacity,
-            limit=limit,
-        )
+        kwargs = {
+            "model": model,
+            "label": label,
+            "mode": mode,
+            "commit": git_commit,
+            "tag": tag,
+            "source": source,
+            "kind": kind,
+            "experiment_id": experiment_id,
+            "scenario": scenario,
+            "concurrency": concurrency,
+            "concurrency_min": concurrency_min,
+            "concurrency_max": concurrency_max,
+            "input_len": input_len,
+            "input_len_min": input_len_min,
+            "input_len_max": input_len_max,
+            "output_len": output_len,
+            "cache_state": cache_state,
+            "attention_backend": attention_backend,
+            "kv_management": kv_management,
+            "prefix_cache_type": prefix_cache_type,
+            "scheduler_mode": scheduler_mode,
+            "scheduler_policy": scheduler_policy,
+            "parallelism_type": parallelism_type,
+            "model_quant": model_quant,
+            "kv_quant": kv_quant,
+            "cuda_graph_enabled": cuda_graph_enabled,
+            "page_size": page_size,
+            "memory_ratio": memory_ratio,
+            "memory_ratio_min": memory_ratio_min,
+            "memory_ratio_max": memory_ratio_max,
+            "num_pages": num_pages,
+            "token_capacity": token_capacity,
+        }
+        if page is not None or per_page is not None:
+            page = page or 1
+            page_limit = per_page or 20
+            rows = backend.list_runs(**kwargs, limit=None)
+            total = len(rows)
+            start = (page - 1) * page_limit
+            response.headers["X-Total-Count"] = str(total)
+            return rows[start : start + page_limit]
+        return backend.list_runs(**kwargs, limit=limit)
 
     @app.get("/api/runs/{run_id}")
     def api_run_detail(run_id: str) -> dict[str, Any]:
@@ -222,6 +239,23 @@ def create_app(bench_dir: str | Path = "out") -> FastAPI:
         if record is None:
             raise HTTPException(status_code=404, detail=f"run not found: {run_id}")
         return record
+
+    @app.get("/api/runs/{run_id}/profile_trace")
+    def api_profile_trace(run_id: str) -> FileResponse:
+        path = backend.profile_trace_path(run_id)
+        if path is None:
+            raise HTTPException(status_code=404, detail=f"profile trace not found: {run_id}")
+        return FileResponse(path, media_type="application/json", filename=path.name)
+
+    @app.delete("/api/runs/{run_id}")
+    def api_delete_run(run_id: str) -> dict[str, Any]:
+        try:
+            result = backend.delete_run(run_id)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        if result is None:
+            raise HTTPException(status_code=404, detail=f"run not found: {run_id}")
+        return result
 
     @app.get("/api/compare")
     def api_compare(

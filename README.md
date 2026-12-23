@@ -357,7 +357,9 @@ P3 统一闭环：
 P4 Web 控制台：
 
 - `console/server.py`：只读 FastAPI 后端（`/api/health`、`/api/runs`、`/api/runs/{run_id}`、`/api/compare`）与静态前端服务，默认绑定 `127.0.0.1:8000`；
-- `console/static/`：原生 JS + SVG 单页（Runs 列表过滤 / Run 详情 KPI 与图表 / Compare 对比视图，Compare 同样支持模型/Label/Mode/来源/类型/Tag/Commit 筛选，仅展示可比较的 candidate，并展示两份数据的模型/Label/Mode/来源/类型差异与统计口径差异），零外部依赖、浅色与深色主题；
+- `console/static/`：原生 JS + SVG 单页（Runs 列表过滤与分页 / Run 详情 KPI 与图表 / Compare 对比视图，Compare 同样支持模型/Label/Mode/来源/类型/Tag/Commit 筛选，仅展示可比较的 candidate，并展示两份数据的模型/Label/Mode/来源/类型差异与统计口径差异），零外部依赖、浅色与深色主题；
+  - Runs 支持服务端分页（`page` + `per_page`，响应头 `X-Total-Count`）与删除按钮（仅 `bench_store` 记录，`DELETE /api/runs/{run_id}` 同时清理产物目录、experiment manifest 与 case aggregate；legacy JSON 只读返回 403）；
+  - Run 详情展示正确性输出明细（`correctness_outputs`）与 profiler trace 下载（`/api/runs/{run_id}/profile_trace`）；实验聚合对比支持“单 Run / 实验聚合”切换与可点击 repeat run 链接；one_batch 指标有专用 KPI/图表；
 - Legacy JSON 只读适配：`tools/benchkit/adapters.py` + `console/catalog.py` 自动识别 `out/bench/*_hf.json` 与 `out/*/model/golden.json`（golden 仅正确性、paged decode_only、continuous 全 timing 推导标注），支持来源/类型过滤、Cases 明细与 token 级正确性对比；`logits.npz` 仅显示文件大小不加载。
 - Schema v2（`tools/benchkit/spec.py`）：RunRecord 记录工作量形态（scenario/并发/长度/共享前缀/cache_state）、注意力后端、KV Cache 管理与容量、显存预算/headroom、调度器模式/策略、并行方式、模型/KV 量化、CUDA Graph、实验 `experiment_id/case_id/sweep_axis`；内置 `interactive / long_context / concurrency_sweep / prefix_cache` profile；服务端新增 `/api/engine`、`/stats` 扩展、`--sched-policy`、请求级 `cached_prompt_tokens`；指标新增 p95、prompt/prefill 吞吐、KV 峰值利用率、显存 headroom、冷/热前缀 TTFT。控制台 Runs/Compare 按引擎组件分组筛选与差异展示，并在工作负载/模型不一致时给出公平性提示。详见 [docs/bench-engine-dimensions-plan.zh-CN.md](docs/bench-engine-dimensions-plan.zh-CN.md)。
 - GPU 验证工具补齐（详见 [docs/gpu-validation-workflow.zh-CN.md](docs/gpu-validation-workflow.zh-CN.md)）：

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -306,6 +307,26 @@ class RunStore:
                 tuple(row.values()),
             )
         return artifact_dir
+
+    def delete(self, run_id: str) -> bool:
+        if self.readonly:
+            raise RuntimeError("cannot delete from a read-only RunStore")
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT artifact_dir FROM runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            artifact_rel = row["artifact_dir"] or str(Path("runs") / run_id)
+            conn.execute("DELETE FROM runs WHERE run_id = ?", (run_id,))
+        root_resolved = self.root.resolve()
+        artifact_dir = (self.root / artifact_rel).resolve()
+        if root_resolved in artifact_dir.parents:
+            if artifact_dir.is_dir():
+                shutil.rmtree(artifact_dir)
+            elif artifact_dir.exists():
+                artifact_dir.unlink()
+        return True
 
     def get(self, run_id: str) -> RunRecord | None:
         with self._connect() as conn:

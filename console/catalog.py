@@ -250,6 +250,22 @@ class ConsoleCatalog:
                 }
                 data["cases"] = []
                 data["logits"] = None
+                trace = record.config.get("profile_trace") or (
+                    (record.summary.one_batch or {}).get("profile_trace")
+                    if record.summary.one_batch
+                    else None
+                )
+                if trace:
+                    trace_path = Path(str(trace)).expanduser()
+                    exists = trace_path.is_file()
+                    data["profile_trace"] = {
+                        "path": str(trace_path),
+                        "exists": exists,
+                        "size_bytes": trace_path.stat().st_size if exists else None,
+                        "url": f"/api/runs/{run_id}/profile_trace" if exists else None,
+                    }
+                else:
+                    data["profile_trace"] = None
                 return data
         for artifact in self._legacy_artifacts():
             if artifact["meta"]["run_id"] == run_id:
@@ -263,6 +279,37 @@ class ConsoleCatalog:
         thresholds: RegressionThresholds | None = None,
     ) -> dict[str, Any]:
         return compare_artifacts(baseline, candidate, thresholds)
+
+    def delete_run(self, run_id: str) -> dict[str, Any] | None:
+        if self.has_store:
+            record = self._store().get(run_id)
+            if record is not None:
+                writable = RunStore(self.store_dir)
+                if not writable.delete(run_id):
+                    return None
+                experiments_mod.cleanup_experiment_after_delete(
+                    writable, record.experiment_id, record.case_id, run_id
+                )
+                return {
+                    "deleted": True,
+                    "run_id": run_id,
+                    "experiment_id": record.experiment_id,
+                    "case_id": record.case_id,
+                }
+        for artifact in self._legacy_artifacts():
+            if artifact["meta"]["run_id"] == run_id:
+                raise PermissionError("legacy_json 产物为只读文件，不支持在控制台删除")
+        return None
+
+    def profile_trace_path(self, run_id: str) -> Path | None:
+        artifact = self.get_artifact(run_id)
+        if artifact is None:
+            return None
+        trace = artifact.get("profile_trace")
+        if not isinstance(trace, dict) or not trace.get("exists"):
+            return None
+        path = Path(str(trace.get("path"))).expanduser()
+        return path if path.is_file() else None
 
     def list_experiments(self) -> list[dict[str, Any]]:
         if not self.has_store:

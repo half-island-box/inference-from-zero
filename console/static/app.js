@@ -18,6 +18,9 @@
     experiments: [],
     compareMode: "run",
     currentRunId: null,
+    runsPage: 1,
+    runsPageSize: 20,
+    runsTotal: 0,
   };
 
   // ------------------------------------------------------------------ DOM 工具
@@ -769,8 +772,8 @@
   }
 
   // ------------------------------------------------------------------ API
-  async function api(path) {
-    const response = await fetch(path);
+  async function apiFetch(path, options) {
+    const response = await fetch(path, options);
     if (!response.ok) {
       let detail = response.statusText;
       try {
@@ -781,7 +784,20 @@
       }
       throw new Error(`HTTP ${response.status}: ${detail}`);
     }
+    return response;
+  }
+
+  async function api(path, options) {
+    const response = await apiFetch(path, options);
     return response.json();
+  }
+
+  async function apiPaged(path) {
+    const response = await apiFetch(path);
+    const rows = await response.json();
+    const headerTotal = response.headers.get("X-Total-Count");
+    const total = headerTotal !== null && headerTotal !== "" ? Number(headerTotal) : rows.length;
+    return { rows, total: isNum(total) ? total : rows.length };
   }
 
   async function refreshHealth() {
@@ -978,6 +994,7 @@
       "请求/秒",
       "峰值显存 (GB)",
       "Goodput 达成率",
+      "操作",
     ];
     const thead = el(
       "thead",
@@ -1043,6 +1060,20 @@
           el("td", {
             text: goodput && isNum(goodput.slo_attainment) ? fmtPct(goodput.slo_attainment) : "—",
           }),
+          el("td", {}, [
+            run.source === "legacy_json"
+              ? el("span", { className: "muted", title: "legacy JSON 为只读产物", text: "只读" })
+              : el("button", {
+                  className: "btn ghost danger",
+                  type: "button",
+                  text: "删除",
+                  title: "删除该 run 及其产物目录",
+                  onClick: (event) => {
+                    event.stopPropagation();
+                    deleteRun(run);
+                  },
+                }),
+          ]),
         ]
       );
       tbody.appendChild(tr);
@@ -1050,7 +1081,22 @@
     return el("table", { className: "data-table" }, [thead, tbody]);
   }
 
-  async function applyFilters() {
+  function renderPagination(total, page, pageSize, shown) {
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const pageInfo = $("#runs-page-info");
+    if (pageInfo) {
+      pageInfo.textContent =
+        total > 0
+          ? `第 ${page} / ${totalPages} 页 · 共 ${total} 条（当前页 ${shown} 条）`
+          : "暂无记录";
+    }
+    const prev = $("#runs-prev");
+    const next = $("#runs-next");
+    if (prev) prev.disabled = page <= 1 || total === 0;
+    if (next) next.disabled = page >= totalPages || total === 0;
+  }
+
+  async function loadRunsPage() {
     const statusEl = $("#runs-status");
     const wrap = $("#runs-table-wrap");
     statusEl.textContent = "加载中…";
@@ -1060,16 +1106,46 @@
       Object.entries(filters).forEach(([key, value]) => {
         if (value !== undefined && value !== null && value !== "") params.set(key, value);
       });
-      const query = params.toString();
-      const rows = await api("/api/runs" + (query ? "?" + query : ""));
+      params.set("page", String(state.runsPage));
+      params.set("per_page", String(state.runsPageSize));
+      const { rows, total } = await apiPaged("/api/runs?" + params.toString());
+      const totalPages = Math.max(1, Math.ceil(total / state.runsPageSize));
+      if (rows.length === 0 && total > 0 && state.runsPage > totalPages) {
+        state.runsPage = totalPages;
+        return loadRunsPage();
+      }
       state.runs = rows;
-      statusEl.textContent = `共 ${rows.length} 条 run`;
+      state.runsTotal = total;
+      statusEl.textContent =
+        total > 0
+          ? `共 ${total} 条 run · 第 ${state.runsPage}/${totalPages} 页（当前 ${rows.length} 条）`
+          : "共 0 条 run";
       clear(wrap);
       wrap.appendChild(runsTable(rows));
+      renderPagination(total, state.runsPage, state.runsPageSize, rows.length);
     } catch (error) {
       statusEl.textContent = `加载失败：${error.message}`;
       clear(wrap);
       wrap.appendChild(el("div", { className: "error-box", text: String(error.message) }));
+      renderPagination(0, state.runsPage, state.runsPageSize, 0);
+    }
+  }
+
+  async function applyFilters() {
+    state.runsPage = 1;
+    return loadRunsPage();
+  }
+
+  async function deleteRun(run) {
+    const message = `确认删除 run ${run.run_id} 及其产物目录？此操作不可恢复。`;
+    if (typeof window.confirm === "function" && !window.confirm(message)) return;
+    try {
+      await api("/api/runs/" + encodeURIComponent(run.run_id), { method: "DELETE" });
+      if (state.currentRunId === run.run_id) state.currentRunId = null;
+      await refreshAll();
+    } catch (error) {
+      if (typeof window.alert === "function") window.alert(`删除失败：${error.message}`);
+      else $("#runs-status").textContent = `删除失败：${error.message}`;
     }
   }
 
@@ -1079,7 +1155,7 @@
       const all = await api("/api/runs?limit=1000");
       state.allRuns = all;
       populateAllFilterOptions();
-      await applyFilters();
+      await loadRunsPage();
       await loadCompareRuns();
       await loadExperiments();
     } catch (error) {
@@ -1447,6 +1523,73 @@
           el("pre", { className: "json-block", text: JSON.stringify(run.correctness, null, 2) }),
         ])
       );
+    }
+    const correctnessOutputs = run.correctness_outputs || [];
+    if (correctnessOutputs.length) {
+      const outputsHead = el(
+        "thead",
+        {},
+        el(
+          "tr",
+          {},
+          ["#", "Prompt 摘要", "输出 tokens 预览", "文本输出预览", "匹配"].map((c) =>
+            el("th", { text: c })
+          )
+        )
+      );
+      const outputsBody = el(
+        "tbody",
+        {},
+        correctnessOutputs.slice(0, 200).map((item, index) => {
+          const prompt = String(item.prompt || "");
+          const promptView = prompt.length > 60 ? prompt.slice(0, 60) + "…" : prompt;
+          const tokens = item.token_ids || [];
+          const tokenView =
+            tokens.slice(0, 12).join(", ") + (tokens.length > 12 ? ` … (+${tokens.length - 12})` : "");
+          const text = String(item.text ?? "");
+          const textView = text.length > 80 ? text.slice(0, 80) + "…" : text;
+          const matchedNode =
+            item.matched === undefined ? "—" : item.matched ? badge("✓", "good") : badge("✕", "critical");
+          return el("tr", {}, [
+            el("td", { text: item.id || index }),
+            el("td", { className: "scroll-cell", text: promptView || "—", title: prompt }),
+            el("td", { className: "scroll-cell", text: tokenView || "—" }),
+            el("td", { className: "scroll-cell output-text-cell", text: textView || "—", title: text }),
+            el("td", {}, matchedNode),
+          ]);
+        })
+      );
+      container.appendChild(
+        el("div", { className: "card" }, [
+          el("h2", { text: `正确性输出明细（${correctnessOutputs.length} 条）` }),
+          el("div", { className: "table-wrap" }, [
+            el("table", { className: "data-table" }, [outputsHead, outputsBody]),
+          ]),
+        ])
+      );
+    }
+    if (run.profile_trace) {
+      const trace = run.profile_trace;
+      const traceChildren = [
+        el("h2", { text: "Profiler Trace" }),
+        el("div", {
+          className: "card-sub",
+          text: trace.exists
+            ? `${trace.path} · ${formatBytes(trace.size_bytes)}`
+            : `${trace.path || "—"}（文件不存在）`,
+        }),
+      ];
+      if (trace.url) {
+        traceChildren.push(
+          el("a", {
+            className: "btn",
+            href: trace.url,
+            download: "",
+            text: "下载 chrome trace",
+          })
+        );
+      }
+      container.appendChild(el("div", { className: "card" }, traceChildren));
     }
     if (run.logits && run.logits.exists) {
       container.appendChild(
@@ -2329,13 +2472,33 @@
       const notes = [];
       (caseItem.fairness_warnings || []).forEach((item) => notes.push(`公平性: ${item}`));
       (caseItem.variance_warnings || []).forEach((item) => notes.push(`方差: ${item}`));
+      const runLinksNode = (label, runIds) => {
+        const node = el("div", { className: "muted" });
+        node.appendChild(document.createTextNode(`${label}: `));
+        (runIds || []).forEach((runId, index) => {
+          if (index > 0) node.appendChild(document.createTextNode(", "));
+          node.appendChild(
+            el("a", {
+              className: "run-link",
+              href: "#",
+              text: runId,
+              onClick: (event) => {
+                event.preventDefault();
+                openDetail(runId);
+              },
+            })
+          );
+        });
+        if (!(runIds || []).length) node.appendChild(document.createTextNode("—"));
+        return node;
+      };
       const detailRow = el("tr", { className: "hidden" }, [
         el(
           "td",
           { colSpan: 6 },
           [
-            el("div", { className: "muted", text: `baseline runs: ${(caseItem.baseline_run_ids || []).join(", ")}` }),
-            el("div", { className: "muted", text: `candidate runs: ${(caseItem.candidate_run_ids || []).join(", ")}` }),
+            runLinksNode("baseline runs", caseItem.baseline_run_ids),
+            runLinksNode("candidate runs", caseItem.candidate_run_ids),
           ]
         ),
       ]);
@@ -2487,6 +2650,22 @@
     $("#clear-filters").addEventListener("click", () => {
       clearFilterControls("");
       applyFilters();
+    });
+    $("#runs-prev").addEventListener("click", () => {
+      if (state.runsPage <= 1) return;
+      state.runsPage -= 1;
+      loadRunsPage();
+    });
+    $("#runs-next").addEventListener("click", () => {
+      const totalPages = Math.max(1, Math.ceil(state.runsTotal / state.runsPageSize));
+      if (state.runsPage >= totalPages) return;
+      state.runsPage += 1;
+      loadRunsPage();
+    });
+    $("#runs-page-size").addEventListener("change", (event) => {
+      state.runsPageSize = Number(event.target.value) || 20;
+      state.runsPage = 1;
+      loadRunsPage();
     });
     bindFilterEvents("", applyFilters);
     $("#compare-apply-filters").addEventListener("click", loadCompareRuns);

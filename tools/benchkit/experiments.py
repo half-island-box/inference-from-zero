@@ -185,6 +185,46 @@ def get_experiment_detail(store: RunStore, experiment_id: str) -> dict[str, Any]
     return result
 
 
+def cleanup_experiment_after_delete(
+    store: RunStore,
+    experiment_id: str | None,
+    case_id: str | None,
+    run_id: str,
+) -> None:
+    """删除 run 后清理 manifest、case aggregate，并保留其它 run/aggregate 一致。"""
+    if not experiment_id:
+        return
+    root = Path(store.root)
+    rows = store.list_runs(experiment_id=experiment_id, limit=None)
+    path = manifest_path(root, experiment_id)
+    if path.exists():
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            manifest = None
+        if isinstance(manifest, dict):
+            run_ids = [str(item) for item in manifest.get("run_ids") or [] if str(item) != run_id]
+            if not run_ids:
+                path.unlink(missing_ok=True)
+            else:
+                manifest["run_ids"] = run_ids
+                manifest["case_ids"] = sorted(
+                    {str(row.get("case_id")) for row in rows if row.get("case_id")}
+                )
+                path.write_text(
+                    json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+    if case_id:
+        case_rows = [row for row in rows if row.get("case_id") == case_id]
+        records = [store.get(str(row["run_id"])) for row in case_rows]
+        valid = [record for record in records if record is not None]
+        agg_path = repeats.aggregate_path(root, experiment_id, case_id)
+        if valid:
+            repeats.write_aggregate(root, repeats.aggregate_case(valid))
+        else:
+            agg_path.unlink(missing_ok=True)
+
+
 def resolve_experiment_id(
     store: RunStore,
     selector: str,
