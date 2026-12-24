@@ -1,17 +1,22 @@
 """连续批处理调度器：每个 iteration 动态决定 prefill / decode 的 batch。
 
-主循环：prefill 有 pending 就优先组一个 prefill batch，否则跑所有 running 请求的
-decode batch；完成 / 中止的请求立即释放槽位与页。
+阶段 9 起提供两条执行路径：
+
+- ``normal_loop`` / ``step``：同步执行（调度 -> forward -> 等待结果 -> 处理结果）；
+- ``overlap_loop``：双 CUDA stream 流水线（scheduler stream 准备下一轮 metadata，
+  engine stream 执行上一轮 forward，CPU 处理上上轮结果）。开关为
+  ``MINISGL_DISABLE_OVERLAP_SCHEDULING=1`` 或 ``disable_overlap_scheduling=True``。
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import torch
 
@@ -29,7 +34,6 @@ from minisgl.message import (
 )
 from minisgl.metrics import SchedulerStats
 
-from .batch import prepare_batch
 from .cache import CacheManager
 from .decode import DecodeManager
 from .prefill import ChunkedReq, PrefillManager
@@ -37,6 +41,66 @@ from .table import TableManager
 from .utils import RequestState
 
 SCHED_POLICIES = ("prefill_first", "decode_first", "interleave")
+
+Indice2D = tuple[torch.Tensor, torch.Tensor]
+
+
+class ForwardInput(NamedTuple):
+    """冻结某轮 forward 所需的全部输入，避免下一次调度覆盖。"""
+
+    batch: Batch
+    sample_args: Any
+    input_tuple: Indice2D  # (token_mapping, positions)
+    write_tuple: Indice2D  # (req_mapping, write_positions or -1)
+    continues: list[bool]  # batch.reqs 在本次 complete_one 之后是否还能继续 decode
+    step_tokens: int
+    scheduled_at: float
+
+
+# (ForwardInput, ForwardOutput)：在途 batch 的输入与异步输出
+ForwardData = tuple[ForwardInput, ForwardOutput]
+
+
+def _stream_context(stream: torch.cuda.Stream | None):  # noqa: ANN202
+    return torch.cuda.stream(stream) if stream is not None else nullcontext()
+
+
+def _pinned_tensor(values: list[int], dtype: torch.dtype, device: torch.device) -> torch.Tensor:
+    host = torch.tensor(values, dtype=dtype, pin_memory=device.type == "cuda")
+    if device.type == "cuda":
+        return host.to(device, non_blocking=True)
+    return host.to(device)
+
+
+def _make_positions(batch: Batch, device: torch.device) -> torch.Tensor:
+    """按请求拼出 positions；用 pinned host 构造后异步 H2D，避免逐请求 GPU kernel。"""
+    needed = sum(req.extend_len for req in batch.padded_reqs)
+    host = torch.empty(needed, dtype=torch.long, pin_memory=device.type == "cuda")
+    offset = 0
+    for req in batch.padded_reqs:
+        length = req.extend_len
+        torch.arange(
+            req.cached_len, req.device_len, dtype=torch.long, out=host[offset : offset + length]
+        )
+        offset += length
+    if device.type == "cuda":
+        return host.to(device, non_blocking=True)
+    return host.to(device)
+
+
+def _make_input_tuple(batch: Batch, device: torch.device) -> Indice2D:
+    rows: list[int] = []
+    for req in batch.padded_reqs:
+        rows.extend([req.table_idx] * req.extend_len)
+    mapping = _pinned_tensor(rows, torch.long, device)
+    return mapping, batch.positions
+
+
+def _make_write_tuple(batch: Batch, device: torch.device, continues: list[bool]) -> Indice2D:
+    mapping = _pinned_tensor([req.table_idx for req in batch.reqs], torch.long, device)
+    positions = [req.device_len if continues[index] else -1 for index, req in enumerate(batch.reqs)]
+    write_pos = _pinned_tensor(positions, torch.long, device)
+    return mapping, write_pos
 
 
 class Scheduler:
@@ -56,6 +120,7 @@ class Scheduler:
         memory_ratio: float | None = None,
         num_pages_override: int | None = None,
         profile_dir: str = "out/profiles",
+        disable_overlap_scheduling: bool | None = None,
     ) -> None:
         if sched_policy not in SCHED_POLICIES:
             raise ValueError(f"sched_policy must be one of {SCHED_POLICIES}, got {sched_policy!r}")
@@ -78,6 +143,28 @@ class Scheduler:
         self._profiler_active = False
         self._last_profile_trace: str | None = None
         self.stats = SchedulerStats()
+
+        if disable_overlap_scheduling is None:
+            disable_overlap_scheduling = ENV.DISABLE_OVERLAP_SCHEDULING
+        self.overlap_enabled = not disable_overlap_scheduling
+        # 由 serve_forever 注入：blocking=True 时应阻塞等待新消息
+        self.receive_messages: Callable[[bool], list[BaseBackendMsg]] | None = None
+        self._scheduler_stream: torch.cuda.Stream | None = None
+        self._engine_stream: torch.cuda.Stream | None = None
+        if engine.device.type == "cuda":
+            self._engine_stream = getattr(engine, "stream", None)
+            if self._engine_stream is None:
+                with torch.cuda.device(engine.device):
+                    self._engine_stream = torch.cuda.Stream(device=engine.device)
+            if self.overlap_enabled:
+                with torch.cuda.device(engine.device):
+                    self._scheduler_stream = torch.cuda.Stream(device=engine.device)
+            else:
+                # 关闭重叠时退化为单 stream，行为与阶段 8 一致
+                self._scheduler_stream = self._engine_stream
+        self._inflight_reqs: set[Req] = set()
+        self._inflight_by_uid: dict[int, Req] = {}
+        self._deferred_reqs: set[Req] = set()
 
         self.table_manager = TableManager(engine.max_running_req, engine.page_table)
         self.cache_manager = CacheManager(
@@ -144,8 +231,15 @@ class Scheduler:
         req = self.prefill_manager.abort_req(uid)
         if req is None:
             req = self.decode_manager.abort_req(uid)
+        if req is None:
+            # 非 chunk prefill 且刚 launch 完时可能暂时不在两个 manager 里
+            req = self._inflight_by_uid.get(uid)
         if req is not None:
-            self._free_req(req)
+            if req in self._inflight_reqs:
+                # GPU 仍在执行包含该请求的 batch：延迟到结果处理阶段释放
+                self._deferred_reqs.add(req)
+            else:
+                self._free_req(req)
         state.stop_reason = "aborted"
         state.finished = True
         state.finished_time = time.perf_counter()
@@ -264,47 +358,133 @@ class Scheduler:
         decode_batch = self.decode_manager.schedule_next_batch()
         return decode_batch or self.prefill_manager.schedule_next_batch()
 
-    def step(self) -> bool:
-        step_start = time.perf_counter()
-        batch = self._schedule_batch()
-        if batch is None:
-            if ENV.CHECK_INTEGRITY and self.is_idle:
-                self.cache_manager.check_integrity()
-            return False
+    def _poll_messages(self, blocking: bool) -> list[BaseBackendMsg]:
+        if self.receive_messages is None:
+            return []
+        messages = self.receive_messages(blocking)
+        for message in messages:
+            self.handle_message(message)
+        return messages
 
-        self.last_phase = batch.phase
+    def _set_inflight(self, reqs: Iterable[Req]) -> None:
+        self._inflight_reqs = set(reqs)
+        self._inflight_by_uid = {req.uid: req for req in self._inflight_reqs}
+
+    def _prepare_batch(self, batch: Batch) -> ForwardInput:
+        scheduled_at = time.perf_counter()
         # 先按 CUDA Graph 桶补齐 dummy 请求，再只为真实请求分配页
         self.engine.graph_runner.pad_batch(batch)
-        # 写回位置在 forward 前确定：采样出的 token 供下一次 decode 读取
-        write_positions = [req.device_len for req in batch.reqs]
-        step_tokens = sum(req.extend_len for req in batch.reqs) if batch.is_prefill else batch.size
         self.cache_manager.allocate_paged(batch.reqs)
-        prepare_batch(batch, self.engine.page_table, self.token_pool)
+
+        # complete_one 之后是否还能继续 decode（在下一轮调度改写 req 状态前冻结）
+        continues = [
+            (not isinstance(req, ChunkedReq)) and (req.max_device_len > req.device_len + 1)
+            for req in batch.reqs
+        ]
+        device = self.engine.device
+        batch.positions = _make_positions(batch, device)
+        input_tuple = _make_input_tuple(batch, device)
+        write_tuple = _make_write_tuple(batch, device, continues)
+        batch.out_loc = self.engine.page_table[input_tuple].to(torch.long)
         self.engine.attn_backend.prepare_metadata(batch)
         sample_args = self.engine.sampler.prepare(batch)
-        output = self.engine.forward_batch(batch, sample_args)
-        self._process_output(batch, output, write_positions)
-
-        if batch.is_prefill:
-            for req in batch.reqs:
-                # chunked 请求还没完成 prefill，继续留在 pending 队列
-                if isinstance(req, ChunkedReq):
-                    continue
-                state = self.states.get(req.uid)
-                if state is None or state.finished:
-                    continue
-                self.decode_manager.add_req(req)
-        self.stats.record_step(
-            phase=batch.phase,
-            batch_size=batch.size,
-            num_tokens=step_tokens,
-            elapsed_ms=(time.perf_counter() - step_start) * 1e3,
+        step_tokens = sum(req.extend_len for req in batch.reqs) if batch.is_prefill else batch.size
+        return ForwardInput(
+            batch=batch,
+            sample_args=sample_args,
+            input_tuple=input_tuple,
+            write_tuple=write_tuple,
+            continues=continues,
+            step_tokens=step_tokens,
+            scheduled_at=scheduled_at,
         )
+
+    def _schedule_next_batch(self) -> ForwardInput | None:
+        batch = self._schedule_batch()
+        if batch is None:
+            return None
+        return self._prepare_batch(batch)
+
+    def _forward(self, forward_input: ForwardInput) -> ForwardOutput:
+        batch = forward_input.batch
+        input_mapping = forward_input.input_tuple
+        two_streams = (
+            self._engine_stream is not None
+            and self._scheduler_stream is not None
+            and self._engine_stream is not self._scheduler_stream
+        )
+        context = (
+            torch.cuda.stream(self._engine_stream)
+            if two_streams and self._engine_stream is not None
+            else nullcontext()
+        )
+        with context:
+            if two_streams and self._scheduler_stream is not None:
+                assert self._engine_stream is not None
+                # 等 scheduler stream 上的页表 / 位置 / metadata / H2D 就绪
+                self._engine_stream.wait_stream(self._scheduler_stream)
+            # input_ids 在 engine stream 上 gather，避免与前一 batch 写 token_pool 竞态
+            batch.input_ids = self.token_pool[input_mapping].to(torch.long)
+            output = self.engine.forward_batch(batch, forward_input.sample_args)
+            # 采样出的 token 写回 token_pool，供下一轮 decode 作为输入
+            write_mapping, write_positions = forward_input.write_tuple
+            if write_mapping.numel() > 0:
+                self.token_pool[write_mapping, write_positions] = output.next_tokens_gpu
+            if output.copy_done_event is not None:
+                # 事件覆盖写回 kernel：结果处理前同步即可确保 token 与 KV 都完成
+                output.copy_done_event.record(torch.cuda.current_stream(self.engine.device))
+        # forward 内已对 batch.reqs 调用 complete_one；据此更新 decode 集合
+        self.decode_manager.filter_reqs(batch.reqs)
+        self._set_inflight(batch.reqs)
+        return output
+
+    def overlap_loop(self, last_data: ForwardData | None) -> ForwardData | None:
+        """重叠调度的一轮：收消息 -> 准备/launch 下一轮 -> 处理上一轮结果。"""
+        blocking = last_data is None and self.is_idle
+        if blocking and ENV.CHECK_INTEGRITY:
+            self.cache_manager.check_integrity()
+        self._poll_messages(blocking=blocking)
+        with _stream_context(self._scheduler_stream):
+            forward_input = self._schedule_next_batch()
+            ongoing: ForwardData | None = None
+            if forward_input is not None:
+                ongoing = (forward_input, self._forward(forward_input))
+            next_inflight = set(forward_input.batch.reqs) if forward_input is not None else set()
+            self._process_last_data(last_data, next_inflight_reqs=next_inflight)
+        return ongoing
+
+    def normal_loop(self) -> bool:
+        """非重叠路径的一轮：收消息后同步跑一个 batch。"""
+        blocking = self.is_idle
+        if blocking and ENV.CHECK_INTEGRITY:
+            self.cache_manager.check_integrity()
+        self._poll_messages(blocking=blocking)
+        return self.step()
+
+    def step(self) -> bool:
+        with _stream_context(self._scheduler_stream):
+            forward_input = self._schedule_next_batch()
+            if forward_input is None:
+                if ENV.CHECK_INTEGRITY and self.is_idle:
+                    self.cache_manager.check_integrity()
+                return False
+            output = self._forward(forward_input)
+            self._process_last_data((forward_input, output), next_inflight_reqs=set())
         return True
 
     def run_until_complete(self) -> None:
-        while self.step():
-            pass
+        if self.overlap_enabled:
+            data: ForwardData | None = None
+            while data is not None or not self.is_idle:
+                next_data = self.overlap_loop(data)
+                if next_data is None and data is None:
+                    break
+                data = next_data
+        else:
+            while self.step():
+                pass
+        if self._deferred_reqs:
+            raise RuntimeError("scheduler finished with deferred requests")
         if not self.is_idle:
             raise RuntimeError(
                 "scheduler is stuck: pending requests cannot be admitted "
@@ -315,15 +495,26 @@ class Scheduler:
 
     @property
     def is_idle(self) -> bool:
-        return not self.prefill_manager.runnable and not self.decode_manager.runnable
+        return (
+            not self.prefill_manager.runnable
+            and not self.decode_manager.runnable
+            and not self._inflight_reqs
+            and not self._deferred_reqs
+        )
 
     # ------------------------------------------------------------------ 结果
-    def _process_output(
+    def _process_last_data(
         self,
-        batch: Batch,
-        output: ForwardOutput,
-        write_positions: list[int],
+        last_data: ForwardData | None,
+        *,
+        next_inflight_reqs: set[Req] | None = None,
     ) -> None:
+        if last_data is None:
+            return
+        if next_inflight_reqs is None:
+            next_inflight_reqs = set()
+        forward_input, output = last_data
+        batch = forward_input.batch
         if output.copy_done_event is not None:
             output.copy_done_event.synchronize()
         now = time.perf_counter()
@@ -332,77 +523,107 @@ class Scheduler:
         if batch.is_prefill and self.record_prefill_logits:
             logits = output.logits.float().cpu()
             for index, req in enumerate(batch.reqs):
-                if isinstance(req, ChunkedReq):
+                if isinstance(req, ChunkedReq) or req in self._deferred_reqs:
                     continue
-                self.states[req.uid].prefill_logits = logits[index]
+                state = self.states.get(req.uid)
+                if state is not None:
+                    state.prefill_logits = logits[index]
 
         replies: list[tuple[int, int, bool, bool]] = []
         finished_usages: list[tuple[int, int, int, int]] = []
-        for index, req in enumerate(batch.reqs):
-            if isinstance(req, ChunkedReq):
-                # 中间 chunk 不采样、不产出 token，也不推进请求状态
-                continue
-            state = self.states[req.uid]
-            token = int(tokens[index])
-            finished = False
-            skip_token = False
-            if req.output_len == 0:
-                self._finish(req, state, "length", now)
-                finished = True
-                skip_token = True
-            else:
-                is_eos = (
-                    self.eos_token_id is not None
-                    and not req.sampling_params.ignore_eos
-                    and token == self.eos_token_id
-                )
-                if is_eos:
-                    # EOS 不输出
-                    self._finish(req, state, "eos", now)
+        with self.cache_manager.lazy_free_region():
+            for index, req in enumerate(batch.reqs):
+                if req in self._deferred_reqs:
+                    # 已完成 / 已中止请求在本轮只是重叠调度下的投机 batch，安全释放
+                    self._deferred_reqs.remove(req)
+                    self._free_req(req)
+                    continue
+                if isinstance(req, ChunkedReq):
+                    # 中间 chunk 不采样、不产出 token，也不推进请求状态
+                    continue
+                state = self.states.get(req.uid)
+                if state is None or state.finished:
+                    continue
+                token = int(tokens[index])
+                finished = False
+                skip_token = False
+                reason = "length"
+                if req.output_len == 0:
                     finished = True
                     skip_token = True
-                elif not req.can_decode:
-                    state.output_ids.append(token)
-                    state.token_times.append(now)
-                    self._finish(req, state, "length", now)
-                    finished = True
                 else:
-                    state.output_ids.append(token)
-                    state.token_times.append(now)
-                    self.token_pool[req.table_idx, write_positions[index]] = token
-                    req.append_host(torch.tensor([token], dtype=torch.long))
-            replies.append((req.uid, token, finished, skip_token))
-            if finished:
-                finished_usages.append(
-                    (req.uid, len(state.input_ids), len(state.output_ids), state.cached_tokens)
-                )
-            if finished and not self.retain_states:
-                # 服务化模式不再需要请求状态，避免长期运行后字典无限增长
-                self.states.pop(req.uid, None)
+                    is_eos = (
+                        self.eos_token_id is not None
+                        and not req.sampling_params.ignore_eos
+                        and token == self.eos_token_id
+                    )
+                    if is_eos:
+                        # EOS 不输出
+                        finished = True
+                        skip_token = True
+                        reason = "eos"
+                    elif not forward_input.continues[index]:
+                        state.output_ids.append(token)
+                        state.token_times.append(now)
+                        finished = True
+                    else:
+                        state.output_ids.append(token)
+                        state.token_times.append(now)
+                        req.append_host(torch.tensor([token], dtype=torch.long))
+                replies.append((req.uid, token, finished, skip_token))
+                if finished:
+                    finished_usages.append(
+                        (req.uid, len(state.input_ids), len(state.output_ids), state.cached_tokens)
+                    )
+                    defer = req in next_inflight_reqs
+                    if defer:
+                        # 下一轮 batch 仍包含该请求（如 EOS 结果尚未处理），等其执行完再释放
+                        self._deferred_reqs.add(req)
+                    self._finish(req, state, reason, now, defer_free=defer)
+                    if not self.retain_states:
+                        # 服务化模式不再需要请求状态，避免长期运行后字典无限增长
+                        self.states.pop(req.uid, None)
 
-        if batch.is_prefill:
-            for req in batch.reqs:
-                # chunked 请求只有完整 prefill 结束后才插入前缀缓存
-                if isinstance(req, ChunkedReq):
-                    continue
-                current = self.states.get(req.uid)
-                if current is None or current.finished:
-                    continue
-                self.cache_manager.cache_req(req, finished=False)
+            if batch.is_prefill:
+                for req in batch.reqs:
+                    # chunked 请求只有完整 prefill 结束后才插入前缀缓存
+                    if isinstance(req, ChunkedReq):
+                        continue
+                    current = self.states.get(req.uid)
+                    if current is None or current.finished:
+                        continue
+                    self.cache_manager.cache_req(req, finished=False)
 
         if self.usage_sink is not None:
             for uid, prompt_tokens, completion_tokens, cached_tokens in finished_usages:
                 self.usage_sink(uid, prompt_tokens, completion_tokens, cached_tokens)
         if replies and self.result_sink is not None:
             self.result_sink(replies)
+        self._set_inflight(next_inflight_reqs)
+        self.last_phase = batch.phase
+        self.stats.record_step(
+            phase=batch.phase,
+            batch_size=batch.size,
+            num_tokens=forward_input.step_tokens,
+            elapsed_ms=(time.perf_counter() - forward_input.scheduled_at) * 1e3,
+        )
 
-    def _finish(self, req: Req, state: RequestState, reason: str, now: float) -> None:
+    def _finish(
+        self,
+        req: Req,
+        state: RequestState,
+        reason: str,
+        now: float,
+        *,
+        defer_free: bool = False,
+    ) -> None:
         state.stop_reason = reason
         state.finished = True
         state.finished_time = now
         self.stats.record_request_finished()
         self.decode_manager.remove_req(req)
-        self._free_req(req)
+        if not defer_free:
+            self._free_req(req)
 
     def _free_req(self, req: Req) -> None:
         self.table_manager.free(req.table_idx)
@@ -469,6 +690,7 @@ class Scheduler:
                 "chunked_prefill": self.prefill_manager.max_extend_tokens > 0,
                 "max_extend_tokens": self.prefill_manager.max_extend_tokens,
                 "max_running_req": int(self.engine.max_running_req),
+                "overlap_scheduling": self.overlap_enabled,
                 "pd_separation": {"enabled": False},
             },
             "parallelism": {

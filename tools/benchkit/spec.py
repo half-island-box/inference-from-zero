@@ -249,6 +249,7 @@ class SchedulerSpec:
     chunked_prefill: bool = False
     max_extend_tokens: int | None = None
     max_running_req: int | None = None
+    overlap_scheduling: bool | None = None
     pd_separation: dict[str, Any] = field(default_factory=lambda: {"enabled": False})
 
     def validate(self) -> None:
@@ -256,6 +257,8 @@ class SchedulerSpec:
             raise ValueError(f"unknown scheduler.mode: {self.mode!r}")
         if self.policy not in SCHEDULER_POLICIES:
             raise ValueError(f"unknown scheduler.policy: {self.policy!r}")
+        if self.overlap_scheduling is not None and not isinstance(self.overlap_scheduling, bool):
+            raise ValueError("scheduler.overlap_scheduling must be a bool or null")
         _non_negative("scheduler.max_extend_tokens", self.max_extend_tokens)
         _non_negative("scheduler.max_running_req", self.max_running_req)
 
@@ -481,6 +484,9 @@ def build_engine_spec_dict(
     effective_policy = (
         sched_policy or cfg.get("sched_policy") or cfg.get("scheduler_policy") or "prefill_first"
     )
+    overlap_scheduling = cfg.get("overlap_scheduling")
+    if overlap_scheduling is None and "disable_overlap_scheduling" in cfg:
+        overlap_scheduling = not bool(cfg.get("disable_overlap_scheduling"))
 
     parallel_cfg = cfg.get("parallelism") or {}
     quant_cfg = cfg.get("model_quantization") or {}
@@ -523,6 +529,9 @@ def build_engine_spec_dict(
             chunked_prefill=bool(effective_max_extend),
             max_extend_tokens=effective_max_extend,
             max_running_req=effective_max_running,
+            overlap_scheduling=(
+                bool(overlap_scheduling) if overlap_scheduling is not None else None
+            ),
             pd_separation={"enabled": False},
         ),
         parallelism=ParallelismSpec.from_dict(

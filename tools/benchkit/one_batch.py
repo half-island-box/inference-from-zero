@@ -45,6 +45,7 @@ class OneBatchConfig:
     sched_policy: str = "prefill_first"
     cuda_graph_max_bs: int = 0
     cuda_graph_bs: list[int] | None = None
+    disable_overlap_scheduling: bool | None = None
     memory_ratio: float = 0.9
     num_pages: int | None = None
     max_seq_len: int | None = None
@@ -311,6 +312,7 @@ def _engine_runtime(llm: Any, cfg: OneBatchConfig) -> dict[str, Any]:
         sched_policy=cfg.sched_policy,
         cuda_graph_max_bs=cfg.cuda_graph_max_bs,
         cuda_graph_bs=cfg.cuda_graph_bs,
+        disable_overlap_scheduling=cfg.disable_overlap_scheduling,
     )
     return _offline_engine_runtime(offline_cfg, llm)
 
@@ -384,6 +386,7 @@ def run_one_batch(
             sched_policy=cfg.sched_policy,
             cuda_graph_max_bs=cfg.cuda_graph_max_bs,
             cuda_graph_bs=cfg.cuda_graph_bs,
+            disable_overlap_scheduling=cfg.disable_overlap_scheduling,
         )
         llm = offline.build_llm(offline_cfg)
     stamp = utc_now().strftime("%Y%m%dT%H%M%SZ")
@@ -553,6 +556,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--cuda-graph-max-bs", type=_parse_graph_max_bs_arg, default=0)
     parser.add_argument("--cuda-graph-bs", type=_parse_graph_bs_arg, default=None)
+    parser.add_argument("--disable-overlap-scheduling", action="store_true")
     parser.add_argument("--batch-sizes", default="1,4,16,32")
     parser.add_argument("--input-len", type=int, default=1024)
     parser.add_argument("--output-len", type=int, default=32)
@@ -612,6 +616,7 @@ def main(argv: list[str] | None = None) -> int:
             sched_policy=args.sched_policy,
             cuda_graph_max_bs=args.cuda_graph_max_bs,
             cuda_graph_bs=args.cuda_graph_bs,
+            disable_overlap_scheduling=args.disable_overlap_scheduling or None,
             memory_ratio=args.memory_ratio,
             num_pages=args.num_pages,
             max_seq_len=args.max_seq_len,

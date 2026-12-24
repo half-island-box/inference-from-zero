@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from minisgl.env import ENV
 from minisgl.message import (
@@ -22,7 +22,8 @@ from minisgl.message import (
 )
 from minisgl.utils import ZmqPullQueue, ZmqPushQueue, init_logger
 
-from .scheduler import Scheduler
+if TYPE_CHECKING:
+    from .scheduler import Scheduler
 
 
 class SchedulerIO:
@@ -125,6 +126,44 @@ def serve_forever(
             logger.exception("failed to publish scheduler stats")
 
     publish(force=True)
+    if getattr(scheduler, "overlap_enabled", False) and hasattr(scheduler, "overlap_loop"):
+        data: Any = None
+        received = False
+        previous_receiver = getattr(scheduler, "receive_messages", None)
+
+        def receive_messages(blocking: bool) -> list[BaseBackendMsg]:
+            nonlocal received
+            timeout_ms = (
+                int(stats_interval_s * 1000) if blocking and stats_publisher is not None else None
+            )
+            messages = io.receive(blocking=blocking, timeout_ms=timeout_ms)
+            if messages:
+                received = True
+            return messages
+
+        scheduler.receive_messages = receive_messages  # type: ignore[attr-defined]
+        try:
+            while True:
+                previous_data = data
+                try:
+                    data = scheduler.overlap_loop(data)
+                except KeyboardInterrupt:
+                    logger.info("Scheduler received exit signal")
+                    io.send_exit()
+                    raise
+                had_messages = received
+                received = False
+                publish(force=had_messages or scheduler.is_idle)
+                if data is not None or previous_data is not None:
+                    continue
+                if scheduler.is_idle:
+                    continue
+                if not had_messages:
+                    # 有 pending 但暂时无法准入（显存/槽位不足），稍等避免空转
+                    time.sleep(0.001)
+        finally:
+            scheduler.receive_messages = previous_receiver  # type: ignore[attr-defined]
+
     while True:
         blocking = scheduler.is_idle
         if blocking and ENV.CHECK_INTEGRITY:

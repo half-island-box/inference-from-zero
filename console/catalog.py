@@ -87,6 +87,12 @@ class ConsoleCatalog:
             normalized = int(bool(item_cuda)) if item_cuda is not None else None
             if normalized != int(bool(cuda_filter)):
                 return False
+        overlap_filter = filters.get("overlap_scheduling")
+        if overlap_filter is not None:
+            item_overlap = item.get("overlap_scheduling")
+            normalized = int(bool(item_overlap)) if item_overlap is not None else None
+            if normalized != int(bool(overlap_filter)):
+                return False
         for field, min_key, max_key in (
             ("concurrency", "concurrency_min", "concurrency_max"),
             ("input_len", "input_len_min", "input_len_max"),
@@ -138,6 +144,7 @@ class ConsoleCatalog:
         model_quant: str | None = None,
         kv_quant: str | None = None,
         cuda_graph_enabled: bool | None = None,
+        overlap_scheduling: bool | None = None,
         page_size: int | None = None,
         memory_ratio: float | None = None,
         memory_ratio_min: float | None = None,
@@ -172,6 +179,7 @@ class ConsoleCatalog:
             "model_quant": model_quant,
             "kv_quant": kv_quant,
             "cuda_graph_enabled": cuda_graph_enabled,
+            "overlap_scheduling": overlap_scheduling,
             "page_size": page_size,
             "memory_ratio": memory_ratio,
             "memory_ratio_min": memory_ratio_min,
@@ -206,6 +214,7 @@ class ConsoleCatalog:
                 model_quant=model_quant,
                 kv_quant=kv_quant,
                 cuda_graph_enabled=cuda_graph_enabled,
+                overlap_scheduling=overlap_scheduling,
                 page_size=page_size,
                 memory_ratio=memory_ratio,
                 memory_ratio_min=memory_ratio_min,
