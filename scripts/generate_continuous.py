@@ -108,6 +108,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="显式指定 CUDA Graph 捕获 batch size 列表（逗号分隔）",
     )
+    parser.add_argument(
+        "--disable-overlap-scheduling",
+        action="store_true",
+        help="关闭重叠调度（默认开启；也可用 MINISGL_DISABLE_OVERLAP_SCHEDULING=1）",
+    )
     parser.add_argument("--max-tokens", type=int, default=32)
     parser.add_argument("--ignore-eos", action="store_true")
     parser.add_argument("--limit", type=int, default=0)
@@ -184,6 +189,7 @@ def _meta(args: argparse.Namespace, llm: LLM) -> dict[str, Any]:
         "max_running_req": llm.engine.max_running_req,
         "max_extend_tokens": llm.scheduler.prefill_manager.max_extend_tokens,
         "sched_policy": llm.scheduler.sched_policy,
+        "overlap_scheduling": llm.scheduler.overlap_enabled,
         "cuda_graph": llm.engine.cuda_graph_info(),
         "torch_version": torch.__version__,
         "transformers_version": transformers.__version__,
@@ -205,8 +211,8 @@ def _log_header(args: argparse.Namespace, meta: dict[str, Any], title: str) -> l
         f"- KV cache / 调度: page_size={meta['page_size']}, num_pages={meta['num_pages']}, "
         f"max_running_req={meta['max_running_req']}, "
         f"max_extend_tokens={meta['max_extend_tokens']}, "
-        f"sched_policy={meta['sched_policy']}, cache={args.cache_type}, "
-        f"attn={meta['attn_backend']}, cuda_graph={meta['cuda_graph']}",
+        f"sched_policy={meta['sched_policy']}, overlap={meta['overlap_scheduling']}, "
+        f"cache={args.cache_type}, attn={meta['attn_backend']}, cuda_graph={meta['cuda_graph']}",
         f"- warmup: {args.warmup} 次（不计时）",
     ]
 
@@ -456,6 +462,7 @@ def main(argv: list[str] | None = None) -> int:
         record_prefill_logits=not bench,
         cuda_graph_max_bs=args.cuda_graph_max_bs,
         cuda_graph_bs=args.cuda_graph_bs,
+        disable_overlap_scheduling=args.disable_overlap_scheduling or None,
     )
     meta = _meta(args, llm)
 

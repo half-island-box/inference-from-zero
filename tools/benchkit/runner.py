@@ -66,6 +66,7 @@ _OFFLINE_ENGINE_KEYS = {
     "sched_policy",
     "cuda_graph_max_bs",
     "cuda_graph_bs",
+    "disable_overlap_scheduling",
 }
 _ENGINE_SPEC_ONLY_KEYS = {
     "parallelism",
@@ -561,6 +562,7 @@ def _offline_engine_runtime(cfg: offline.OfflineConfig, llm: Any) -> dict[str, A
             "chunked_prefill": max_extend > 0,
             "max_extend_tokens": max_extend,
             "max_running_req": int(getattr(llm.engine, "max_running_req", cfg.max_running_req)),
+            "overlap_scheduling": getattr(scheduler, "overlap_enabled", None),
             "pd_separation": {"enabled": False},
         },
         "parallelism": {
@@ -1112,6 +1114,7 @@ def run_profile(
             max_extend_tokens=int(engine_cfg.get("max_extend_tokens", 8192)),
             cuda_graph_max_bs=int(engine_cfg.get("cuda_graph_max_bs", 0) or 0),
             cuda_graph_bs=_normalize_graph_bs_value(engine_cfg.get("cuda_graph_bs")),
+            disable_overlap_scheduling=engine_cfg.get("disable_overlap_scheduling"),
             batch_sizes=[int(size) for size in batch_sizes],
             input_len=int(workload_cfg.get("input_len", 1024)),
             output_len=int(workload_cfg.get("output_len", 32)),
@@ -1572,6 +1575,8 @@ def _apply_cli_overrides(profile: Profile, args: argparse.Namespace, mode: str) 
     if getattr(args, "cuda_graph_bs", None) is not None:
         target["cuda_graph_bs"] = args.cuda_graph_bs
         target.pop("cuda_graph", None)
+    if getattr(args, "disable_overlap_scheduling", False):
+        target["disable_overlap_scheduling"] = True
     if args.max_seq_len is not None:
         target["max_seq_len"] = args.max_seq_len
     if args.memory_ratio is not None:
@@ -1656,6 +1661,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=_parse_graph_bs_arg,
         default=None,
         help="逗号分隔的捕获 batch size 列表",
+    )
+    parser.add_argument(
+        "--disable-overlap-scheduling",
+        action="store_true",
+        help="关闭重叠调度（默认开启；与服务端起参数一致）",
     )
     parser.add_argument("--model-quantization", choices=MODEL_QUANT_METHODS, default=None)
     parser.add_argument("--kv-quantization", choices=KV_QUANT_METHODS, default=None)

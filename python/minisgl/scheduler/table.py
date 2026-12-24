@@ -10,8 +10,10 @@ class TableManager:
         self._max_running_reqs = max_running_reqs
         self._free_slots = list(range(max_running_reqs))
         self.page_table = page_table
-        # dummy 请求也从这个池子取输入，因此初始化为合法的 token id 0
-        self.token_pool = torch.zeros_like(page_table, dtype=torch.int32)
+        # dummy 请求也从这个池子取输入，因此初始化为合法的 token id 0；
+        # 额外多一列作为重叠调度写回的哨兵列（写回位置为 -1 时落到这里）
+        rows, cols = page_table.shape
+        self.token_pool = torch.zeros((rows, cols + 1), dtype=torch.int32, device=page_table.device)
 
     @property
     def available_size(self) -> int:

@@ -17,6 +17,7 @@
 | 6 服务化 | 代码与 CPU 测试完成，待在 GPU 上验收 | `message/` + `tokenizer/` + `server/` + `scheduler/io.py` + `python -m minisgl` |
 | 7 高性能注意力后端 | 代码与 CPU 测试完成，待在 GPU 上验收 | `attention/fi.py` + `attention/fa.py` + `HybridBackend` + `--attn` |
 | 8 CUDA Graph | 代码与 CPU 测试完成，待在 GPU 上验收 | `engine/graph.py` + dummy 请求/页 + `--cuda-graph-max-bs` / `--cuda-graph-bs` |
+| 9 重叠调度 | 代码与 CPU 测试完成，待在 GPU 上验收 | `scheduler/scheduler.py` 双 stream 流水线 + `--disable-overlap-scheduling` / `MINISGL_DISABLE_OVERLAP_SCHEDULING` |
 | Bench 闭环 P1 | 数据协议 + 结构化落盘 + 异步客户端（CPU 测试完成） | `tools/benchkit/` + `scripts/bench_serving.py --record` |
 | Bench 闭环 P2 | 服务端 `/stats` + `/metrics`、真实 usage、压测采样（CPU 测试完成） | `python/minisgl/metrics/` + `tools/benchkit/sampler.py` |
 | Bench 闭环 P3 | 统一 runner / profile 矩阵 / 基线与回归 / 离线适配 / 稳态吞吐（CPU 测试完成） | `tools/benchkit/{profiles,server_ctl,runner,compare,offline}.py` |
@@ -357,6 +358,35 @@ curl -s http://127.0.0.1:1919/api/engine   # 查看 engine.cuda_graph
 ```
 
 完整 GPU 验证 / A/B / 剖析命令与架构图见 [reproduction-roadmap.zh-CN.md](reproduction-roadmap.zh-CN.md) 阶段 8。
+
+## 阶段 9：重叠调度（Overlap Scheduling）
+
+阶段 9 用 scheduler stream 与 engine stream 重叠"下一轮 CPU 调度/元数据准备"和"上一轮 GPU 执行"，默认开启：
+
+- `scheduler/scheduler.py`：`ForwardInput` / `ForwardData`、`_prepare_batch`（pad → 分配页 → positions/input/write tuple → 冻结 `continues` 快照 → metadata）、`_forward`（`engine_stream.wait_stream(scheduler_stream)`、engine stream 上 gather `input_ids`、forward、写回 `token_pool`、重记 copy_done event）、`_process_last_data`（`lazy_free_region`、EOS/abort 在途请求的 deferred free）、`overlap_loop` / `normal_loop`；
+- `engine/engine.py`：新增 `Engine.stream`，forward / 采样 / CUDA Graph capture+replay 都在该 stream 上；
+- `scheduler/io.py`：`serve_forever` 为重叠调度注入带超时的 `receive_messages`，空闲时阻塞收消息并定期广播 stats；
+- 开关：`--disable-overlap-scheduling`、`MINISGL_DISABLE_OVERLAP_SCHEDULING=1` 或 `LLM(disable_overlap_scheduling=True)`，关闭后退回单 stream 同步路径（与阶段 8 一致）；`/stats`、`/api/engine` 与 schema v2 的 `engine.scheduler.overlap_scheduling` 记录实际生效值。
+
+```bash
+# CPU：流水线冻结 / on-off 一致 / EOS / abort 回收 / lazy free / 开关与 bench 接线
+pytest tests/test_overlap_scheduler.py -q
+
+# GPU：overlap on/off 逐 token 一致（torch / fi / fa，含 CUDA Graph）
+CUDA_VISIBLE_DEVICES=1 pytest tests/test_overlap_scheduler_gpu.py -m gpu -q
+
+# GPU：生成 / 压测（默认开启重叠；--disable-overlap-scheduling 关闭）
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 16 --num-pages 512 --attn fi --cuda-graph-max-bs 32 \
+    --disable-overlap-scheduling --output out/stage9_off/Qwen__Qwen3-0.6B \
+    --append-log --log-stage 9 --log-note "阶段 9 overlap off 基线"
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 16 --num-pages 512 --attn fi --cuda-graph-max-bs 32 \
+    --output out/stage9_on/Qwen__Qwen3-0.6B \
+    --append-log --log-stage 9 --log-note "阶段 9 overlap on"
+```
+
+完整 GPU 验证 / A/B / 剖析命令与架构图见 [reproduction-roadmap.zh-CN.md](reproduction-roadmap.zh-CN.md) 阶段 9。
 
 ## Bench 闭环（P1–P4）
 

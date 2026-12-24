@@ -62,6 +62,7 @@ _ALL_COLUMNS: dict[str, str] = {
     "model_quant": "TEXT",
     "kv_quant": "TEXT",
     "cuda_graph_enabled": "INTEGER",
+    "overlap_scheduling": "INTEGER",
     "page_size": "INTEGER",
     "memory_ratio": "REAL",
     "num_pages": "INTEGER",
@@ -141,6 +142,11 @@ def _extract_dimensions(record: RunRecord) -> dict[str, Any]:
         "model_quant": model_quant.get("method"),
         "kv_quant": kv_quant.get("method"),
         "cuda_graph_enabled": (int(bool(cuda_graph.get("enabled"))) if cuda_graph else None),
+        "overlap_scheduling": (
+            int(bool(scheduler.get("overlap_scheduling")))
+            if scheduler.get("overlap_scheduling") is not None
+            else None
+        ),
         "page_size": kv_cache.get("page_size") or attention.get("page_size"),
         "memory_ratio": kv_cache.get("memory_ratio") or kv_cache.get("gpu_memory_utilization"),
         "num_pages": _num(kv_cache.get("num_pages")),
@@ -289,6 +295,7 @@ class RunStore:
             "model_quant": dimensions["model_quant"],
             "kv_quant": dimensions["kv_quant"],
             "cuda_graph_enabled": dimensions["cuda_graph_enabled"],
+            "overlap_scheduling": dimensions["overlap_scheduling"],
             "page_size": dimensions["page_size"],
             "memory_ratio": dimensions["memory_ratio"],
             "num_pages": dimensions["num_pages"],
@@ -408,6 +415,7 @@ class RunStore:
         model_quant: str | None = None,
         kv_quant: str | None = None,
         cuda_graph_enabled: bool | int | None = None,
+        overlap_scheduling: bool | int | None = None,
         page_size: int | None = None,
         memory_ratio: float | None = None,
         memory_ratio_min: float | None = None,
@@ -461,6 +469,10 @@ class RunStore:
                 if "cuda_graph_enabled" not in existing_columns:
                     return []
                 add_eq("cuda_graph_enabled", int(bool(cuda_graph_enabled)))
+            if overlap_scheduling is not None:
+                if "overlap_scheduling" not in existing_columns:
+                    return []
+                add_eq("overlap_scheduling", int(bool(overlap_scheduling)))
             for column, value, op in (
                 ("concurrency", concurrency_min, ">="),
                 ("concurrency", concurrency_max, "<="),

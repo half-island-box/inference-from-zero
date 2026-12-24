@@ -106,7 +106,11 @@ class CacheManager:
 
     @contextmanager
     def lazy_free_region(self) -> Iterator[None]:
-        """延迟归还页，给重叠调度留接口（阶段 9）。"""
+        """延迟归还页：结果处理期间收集被释放的页，离开区域时统一放回 free_slots。
+
+        重叠调度下结果处理时 GPU 上仍有下一轮 batch 在执行，页必须等所有释放决策
+        完成后再归还，避免被立即重新分配覆盖。
+        """
 
         lazy_free_list: list[torch.Tensor] = []
 

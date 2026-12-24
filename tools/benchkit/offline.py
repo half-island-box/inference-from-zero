@@ -26,6 +26,7 @@ class OfflineConfig:
     sched_policy: str = "prefill_first"
     cuda_graph_max_bs: int = 0
     cuda_graph_bs: list[int] | None = None
+    disable_overlap_scheduling: bool | None = None
     num_requests: int = 8
     input_len: int = 128
     output_len: int = 32
@@ -72,6 +73,7 @@ def build_llm(cfg: OfflineConfig) -> Any:
         retain_states=True,
         cuda_graph_max_bs=cfg.cuda_graph_max_bs,
         cuda_graph_bs=cfg.cuda_graph_bs,
+        disable_overlap_scheduling=cfg.disable_overlap_scheduling,
     )
 
 

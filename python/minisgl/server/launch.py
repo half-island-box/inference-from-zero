@@ -43,6 +43,7 @@ def _run_scheduler(args: ServerArgs, ack_queue: mp.Queue) -> None:
                 retain_states=False,
                 cuda_graph_max_bs=args.cuda_graph_max_bs,
                 cuda_graph_bs=args.cuda_graph_bs,
+                disable_overlap_scheduling=args.disable_overlap_scheduling,
             )
             io = SchedulerIO(
                 args.zmq_backend_addr,

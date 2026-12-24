@@ -56,6 +56,11 @@ class Engine:
         # 否则 cuda:N（N>0）下会出现 Event device mismatch
         if self.device.type == "cuda" and self.device.index is not None:
             torch.cuda.set_device(self.device)
+        # 引擎执行流：forward / 采样 / CUDA Graph replay 都在这个 stream 上执行
+        self.stream: torch.cuda.Stream | None = None
+        if self.device.type == "cuda":
+            with torch.cuda.device(self.device):
+                self.stream = torch.cuda.Stream(device=self.device)
         self.dtype = dtype
         self.model = model
         self.model_config = model_config
@@ -109,7 +114,7 @@ class Engine:
         )
         free_memory = get_free_memory(self.device) if self.device.type == "cuda" else 0
         self.graph_runner = GraphRunner(
-            stream=None,
+            stream=self.stream,
             device=self.device,
             model=self.model,
             attn_backend=self.attn_backend,

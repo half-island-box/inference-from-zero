@@ -852,6 +852,12 @@
       field: "cuda_graph_enabled",
       boolean: true,
     },
+    {
+      param: "overlap_scheduling",
+      idSuffix: "overlap-scheduling",
+      field: "overlap_scheduling",
+      boolean: true,
+    },
     { param: "page_size", idSuffix: "page-size", field: "page_size" },
     { param: "memory_ratio", idSuffix: "memory-ratio", field: "memory_ratio" },
     { param: "num_pages", idSuffix: "num-pages", field: "num_pages" },
