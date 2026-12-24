@@ -14,7 +14,9 @@ def prepare_batch(batch: Batch, page_table: torch.Tensor, token_pool: torch.Tens
     - input_ids：从 token_pool 取出本轮要计算的 token；
     - out_loc：本轮 K/V 要写入的物理 token 槽位。
     """
-    batch.padded_reqs = batch.reqs
+    # CUDA Graph 路径会先 pad_batch 填充 dummy 请求；未填充时默认与真实请求一致
+    if getattr(batch, "padded_reqs", None) is None:
+        batch.padded_reqs = batch.reqs
     positions: list[torch.Tensor] = []
     input_ids: list[torch.Tensor] = []
     out_loc: list[torch.Tensor] = []

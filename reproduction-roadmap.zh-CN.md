@@ -1186,7 +1186,7 @@ flowchart LR
 
     subgraph SCH["Scheduler 进程（独占 GPU）"]
         IO["SchedulerIO<br/>PULL backend · PUSH detokenizer"]
-        S["Scheduler.step()<br/>handle_message → 组 batch → forward"]
+        S[" ()<br/>handle_message → 组 batch → forward"]
         E["Engine + KVCache + Sampler"]
         IO --> S --> E
         S -- "result_sink(uid, token, finished)" --> IO
@@ -1545,6 +1545,188 @@ python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 4 \
 - 输出 buffer 被下一轮覆盖；重叠调度阶段尤其要注意双缓冲。
 - dummy 请求没有指向 dummy page，attention 读到脏数据。
 - 捕获时没有先 warmup，cudnn/attention 的 workspace 分配被捕获进去。
+
+**阶段架构图（CUDA Graph）**
+
+```mermaid
+flowchart TB
+    subgraph ARGS["开关与参数"]
+        SERVER["server/args.py<br/>--cuda-graph-max-bs N（默认 0 = 关闭）<br/>--cuda-graph-bs 1,2,4（显式桶，优先）"]
+        SCRIPTS["LLM / scripts/generate_continuous.py<br/>tools/benchkit/{offline,runner,one_batch}.py<br/>透传 cuda_graph_max_bs / cuda_graph_bs"]
+        SERVER --> SCRIPTS
+    end
+
+    subgraph ENGINE["engine/engine.py · Engine"]
+        DUMMY["dummy_req（uid=-1, table_idx=max_running_req）<br/>page_table 最后一行 → dummy page（num_pages 页）"]
+        INFO["cuda_graph_info()<br/>{enabled, captured_batch_sizes, max_capture_batch_size}<br/>→ /stats、/api/engine、bench schema v2"]
+        FWD{"forward_batch(batch)<br/>graph_runner.can_use_cuda_graph ?"}
+        NORMAL["model.forward()<br/>logits[get_last_indices(batch.size)]"]
+        GRAPH["GraphRunner.replay(batch)<br/>buffer.copy_from → prepare_for_replay → g.replay<br/>返回静态 logits[:batch.size]"]
+        FWD -- "prefill / 超桶 / 关闭" --> NORMAL
+        FWD -- "decode 且 size ≤ max_bs" --> GRAPH
+        DUMMY --> FWD
+    end
+
+    subgraph RUNNER["engine/graph.py · GraphRunner"]
+        BUCKET["_determine_cuda_graph_bs<br/>max_bs=0 → 关闭；[1,2,4]+range(8,max_bs+1,8)<br/>显式列表排序去重"]
+        BUF["GraphCaptureBuffer<br/>input_ids / positions / out_loc / logits<br/>固定地址，最大桶大小"]
+        CAP["_capture_graphs<br/>validate_cuda_graph_support（仅 fi / fa / hybrid-decode）<br/>attn.init_capture_graph → 每桶 prepare_for_capture<br/>warmup 一次 → torch.cuda.graph(pool 共享)<br/>dummy out_loc 指向 dummy page"]
+        PAD["pad_batch(batch)<br/>decode 向上取最近桶 + dummy_req 填充"]
+        BUCKET --> CAP
+        BUF --> CAP
+        PAD --> GRAPH
+        BUF --> GRAPH
+    end
+
+    subgraph SCHED["scheduler/scheduler.py · step"]
+        STEP["schedule → pad_batch（仅填充 padded_reqs）<br/>→ allocate_paged(真实 reqs) → prepare_batch(padded_reqs)<br/>→ attn.prepare_metadata(padded) → Engine.forward_batch<br/>→ _process_output（仅真实 reqs）"]
+    end
+
+    subgraph ATTN["attention 后端静态 metadata 契约"]
+        FI["fi.py · FlashInferBackend<br/>supports_cuda_graph=True<br/>init_capture_graph / prepare_for_capture<br/>CUDAGraphBatchDecodeWrapper 静态 buffer<br/>prepare_for_replay → plan(non_blocking)"]
+        FA["fa.py · FlashAttentionBackend<br/>supports_cuda_graph=True<br/>init_capture_graph（页数向上取整）<br/>FACaptureData 静态 cu_seqlens / page_table<br/>prepare_for_replay → copy_() 回填"]
+        TORCH["torch_backend.py<br/>参考实现，supports_cuda_graph=False<br/>开启 graph 时明确报错"]
+        HYB["HybridBackend<br/>转发 decode backend"]
+    end
+
+    SERVER --> ENGINE
+    SCRIPTS --> ENGINE
+    STEP --> ENGINE
+    ENGINE --> RUNNER
+    STEP --> ATTN
+    GRAPH --> ATTN
+    CAP --> FI
+    CAP --> FA
+    FI --> INFO
+    FA --> INFO
+    INFO --> BENCH["bench schema v2 / 控制台<br/>cuda_graph 维度与组件差异"]
+```
+
+> 阶段 8 实现说明：开关默认关闭（`--cuda-graph-max-bs 0`），保持阶段 7 行为；开启后仅 decode 捕获，prefill 走原路径。dummy 请求固定读写 KV 池的 dummy page，填充请求不占用真实页；静态 `logits` 使用 fp32 固定缓冲区，replay 返回 `[:batch.size]` 切片。CUDA Graph 要求 attention 后端实现静态 metadata 契约：`fi`、`fa` 以及 decode 侧为它们的混合后端（`--attn fa,fi` / `fi,fa`）；`torch` 参考后端会明确报错。`/stats`、`/api/engine` 与 bench schema v2 的 `engine.cuda_graph` 记录实际捕获的桶列表与 `max_capture_batch_size`，`generate_continuous.py --append-log` 会写入 `cuda_graph` 信息。
+
+**测试命令**
+
+```bash
+# 选卡说明：脚本用 `--device cuda:N` 指定显卡；pytest 用 CUDA_VISIBLE_DEVICES=N
+# 指定物理卡（进程内仍是 cuda:0）。下例统一用 1 号卡，把 1 换成目标卡号即可。
+# 显存说明：以下命令按单张 24G 卡设计；KV 池用 --num-pages 固定，避免吃满显存。
+
+# ---- Gate 0：CPU 单测 / 格式 / lint / 类型检查 ----
+pytest tests/test_cuda_graph.py tests/test_attention_registry.py \
+       tests/test_server_args.py tests/test_bench_spec.py \
+       tests/test_bench_server_ctl.py tests/test_bench_offline.py \
+       tests/test_bench_one_batch.py tests/test_scheduler_stats.py -q
+black --check . && ruff check . && mypy python/minisgl
+
+# ---- Gate 1：正确性 ----
+# 1a. GPU：CUDA Graph on/off 在 tiny 模型、bs 1..8（覆盖 1/2/4/8 桶与 pad 路径）逐 token 一致；
+#     同时覆盖 fi 与 fa 后端（缺依赖时自动 skip）
+uv pip install -e ".[flashinfer]" --torch-backend=cu128
+uv pip install -e ".[fa]" --torch-backend=cu128
+CUDA_VISIBLE_DEVICES=1 pytest tests/test_cuda_graph_gpu.py -m gpu -q
+# 相邻回归
+CUDA_VISIBLE_DEVICES=1 pytest tests/test_flashinfer_backend.py tests/test_flash_attention_backend.py -m gpu -q
+
+# 1b. GPU：固定 20 prompt 生成 —— graph off / on 以及阶段 0 黄金基线逐 token 对齐
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 16 --num-pages 512 --attn fi --cuda-graph-max-bs 0 \
+    --output out/stage8_off/Qwen__Qwen3-0.6B \
+    --append-log --log-stage 8 --log-note "阶段 8 graph off 基线"
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 16 --num-pages 512 --attn fi --cuda-graph-max-bs 32 \
+    --output out/stage8_on/Qwen__Qwen3-0.6B \
+    --append-log --log-stage 8 --log-note "阶段 8 graph on"
+python tools/compare.py --baseline out/stage8_off/Qwen__Qwen3-0.6B/golden.json \
+                        --actual   out/stage8_on/Qwen__Qwen3-0.6B/golden.json
+python tools/compare.py --baseline out/golden/Qwen__Qwen3-0.6B/golden.json \
+                        --actual   out/stage8_on/Qwen__Qwen3-0.6B/golden.json
+
+# 1c. GPU：服务化 graph on（fi）与离线 LLM 逐 prompt 一致
+python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 16 \
+    --num-pages 512 --attn fi --cuda-graph-max-bs 32 --cache-type radix \
+    --max-running-requests 50 --port 1919
+curl -s http://127.0.0.1:1919/api/engine    # 检查 engine.cuda_graph.enabled=true 与 captured_batch_sizes
+curl -s http://127.0.0.1:1919/stats         # 检查 engine.cuda_graph 与 step 耗时
+python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
+    --offline-model Qwen/Qwen3-0.6B --device cuda:1 --num-pages 8192 \
+    --max-tokens 16 --limit 20 --concurrency 20 \
+    --append-log --log-stage 8 --log-note "阶段 8 服务端一致性"
+
+# ---- Gate 2：性能 A/B（同 GPU / 同负载 / 同 attn，只切 cuda_graph；repeats=3） ----
+# 2a. 离线：小 batch（1 req，proxy 单请求 decode）与大 batch（32 req）
+python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench \
+    --attn fi --page-size 16 --num-pages 512 --max-running-requests 32 \
+    --num-requests 1 --input-len 1024 --output-len 256 --warmup 1 --repeats 3 \
+    --cuda-graph-max-bs 0 --experiment-id exp-stage8-off-b1 --run-label graph-off \
+    --append-log --log-stage 8 --log-note "阶段 8 离线 batch=1 graph off"
+python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench \
+    --attn fi --page-size 16 --num-pages 512 --max-running-requests 32 \
+    --num-requests 1 --input-len 1024 --output-len 256 --warmup 1 --repeats 3 \
+    --cuda-graph-max-bs 32 --experiment-id exp-stage8-on-b1 --run-label graph-on \
+    --baseline-experiment exp-stage8-off-b1 \
+    --append-log --log-stage 8 --log-note "阶段 8 离线 batch=1 graph on"
+python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench \
+    --attn fi --page-size 16 --num-pages 512 --max-running-requests 32 \
+    --num-requests 32 --input-len 512 --output-len 32 --warmup 1 --repeats 3 \
+    --cuda-graph-max-bs 0 --experiment-id exp-stage8-off-b32 --run-label graph-off \
+    --append-log --log-stage 8 --log-note "阶段 8 离线 batch=32 graph off"
+python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench \
+    --attn fi --page-size 16 --num-pages 512 --max-running-requests 32 \
+    --num-requests 32 --input-len 512 --output-len 32 --warmup 1 --repeats 3 \
+    --cuda-graph-max-bs 32 --experiment-id exp-stage8-on-b32 --run-label graph-on \
+    --baseline-experiment exp-stage8-off-b32 \
+    --append-log --log-stage 8 --log-note "阶段 8 离线 batch=32 graph on"
+
+# 2b. 服务化：interactive / 低并发 concurrency_sweep（重点看 ITL/TPOT p50/p95）
+python -m tools.benchkit.runner --profile interactive --bench-dir out/bench \
+    --attn fi --page-size 16 --num-pages 512 --max-running-requests 32 \
+    --cuda-graph-max-bs 0 --experiment-id exp-stage8-srv-off --run-label graph-off \
+    --repeats 3 --append-log --log-stage 8 --log-note "阶段 8 服务化 interactive graph off"
+python -m tools.benchkit.runner --profile interactive --bench-dir out/bench \
+    --attn fi --page-size 16 --num-pages 512 --max-running-requests 32 \
+    --cuda-graph-max-bs 32 --experiment-id exp-stage8-srv-on --run-label graph-on \
+    --baseline-experiment exp-stage8-srv-off --repeats 3 \
+    --append-log --log-stage 8 --log-note "阶段 8 服务化 interactive graph on"
+
+# 2c. 单 batch 固定形状微基准：1/2/4/8/16/32 decode 单步延迟
+python -m tools.benchkit.one_batch --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --attn fi --page-size 16 --num-pages 512 \
+    --batch-sizes 1,2,4,8,16,32 --input-len 1024 --output-len 32 \
+    --warmup 1 --repeat 3 --cuda-graph-max-bs 0 \
+    --bench-dir out/bench --experiment-id exp-stage8-ob-off \
+    --append-log --log-stage 8 --log-note "阶段 8 one_batch graph off"
+python -m tools.benchkit.one_batch --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --attn fi --page-size 16 --num-pages 512 \
+    --batch-sizes 1,2,4,8,16,32 --input-len 1024 --output-len 32 \
+    --warmup 1 --repeat 3 --cuda-graph-max-bs 32 \
+    --bench-dir out/bench --experiment-id exp-stage8-ob-on \
+    --append-log --log-stage 8 --log-note "阶段 8 one_batch graph on"
+python -m tools.benchkit.compare --bench-dir out/bench \
+    --baseline-experiment exp-stage8-ob-off --candidate-experiment exp-stage8-ob-on
+
+# ---- Gate 3：归因与剖析 ----
+# 3a. torch profiler chrome trace（看 decode 步 launch 数变化）
+python -m tools.benchkit.runner --profile interactive --bench-dir out/bench \
+    --attn fi --page-size 16 --num-pages 512 --max-running-requests 32 \
+    --cuda-graph-max-bs 32 --repeats 1 --profile-trace-dir out/profiles \
+    --append-log --log-stage 8 --log-note "阶段 8 profiler trace"
+# 3b. nsys 对比 on/off（统计每个 decode step 的 kernel launch 数）
+nsys profile --trace=cuda,nvtx -o out/stage8_nsys_off -f true \
+    python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 16 --num-pages 512 --attn fi --cuda-graph-max-bs 0 \
+    --bench-num-requests 4 --bench-input-len 256 --bench-output-len 32 --warmup 1
+nsys profile --trace=cuda,nvtx -o out/stage8_nsys_on -f true \
+    python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 16 --num-pages 512 --attn fi --cuda-graph-max-bs 32 \
+    --bench-num-requests 4 --bench-input-len 256 --bench-output-len 32 --warmup 1
+# 3c. 显存开销：对比日志中的峰值显存与 /stats 的 engine.cuda_graph；必要时调小 --cuda-graph-bs
+python -m tools.benchkit.compare --bench-dir out/bench \
+    --baseline-experiment exp-stage8-srv-off --candidate-experiment exp-stage8-srv-on
+
+# ---- Gate 4：归档 ----
+# 以上命令均已 --append-log --log-stage 8 写入 experiments/log.md 阶段 8；
+# 控制台打开 out/bench 查看 graph off/on 的 experiment 对比与 component_diff（cuda_graph 维度）。
+```
 
 **阶段结束时的反思**
 
@@ -1928,10 +2110,10 @@ core.py
 
 ---
 
-## 附录 A：Bench 闭环（P1–P3，阶段外扩展）
+## 附录 A：Bench 闭环（P1–P4，阶段外扩展）
 
-方案文档见 [docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 做数据协议、异步流式客户端、汇总指标与结构化落盘；P2 做服务端统计埋点、`/stats` + `/metrics`、真实 usage 与压测期间采样；P3 做统一 runner（profile/矩阵/服务启停/落库/基线对比/离线适配）与稳态吞吐。三者均可在 CPU 上测试。
-模块职责、压测时序、数据模型与存储 schema 详见方案文档 §6「P1 已实现架构」，服务端观测面详见 §7「P2 已实现架构」，统一 runner 与对比详见 §8「P3 已实现架构」。
+方案文档见 [docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 做数据协议、异步流式客户端、汇总指标与结构化落盘；P2 做服务端统计埋点、`/stats` + `/metrics`、真实 usage 与压测期间采样；P3 做统一 runner（profile/矩阵/服务启停/落库/基线对比/离线适配）与稳态吞吐；P4 做只读 Web 控制台（Runs / Detail / Compare）。四者均可在 CPU 上测试。
+模块职责、压测时序、数据模型与存储 schema 详见方案文档 §6「P1 已实现架构」，服务端观测面详见 §7「P2 已实现架构」，统一 runner 与对比详见 §8「P3 已实现架构」，控制台详见 §9「P4 已实现架构」。
 
 ```mermaid
 flowchart LR
@@ -2049,4 +2231,76 @@ python -m tools.benchkit.runner --profile offline --mode offline \
 # 独立对比
 python -m tools.benchkit.compare --bench-dir out/bench \
     --baseline latest --candidate <run_id>
+```
+
+### P4：Web 控制台 MVP（只读）
+
+```mermaid
+flowchart LR
+    DB["out/bench<br/>runs.sqlite3 + runs/&lt;run_id&gt;/"] --> BE["ConsoleBackend"]
+    BE --> A1["GET /api/health"]
+    BE --> A2["GET /api/runs?filters"]
+    BE --> A3["GET /api/runs/{run_id}"]
+    BE --> A4["GET /api/compare"]
+    A2 --> UI["console/static<br/>index.html + app.js + styles.css"]
+    A3 --> UI
+    A4 --> UI
+    UI --> V1["Runs 列表 / 过滤"]
+    UI --> V2["Detail：KPI + 延迟柱状 + 时序折线 + 请求散点 + 配置/明细"]
+    UI --> V3["Compare：PASS/FAIL + 回归 + 对比图 + 指标表 + 配置差异"]
+```
+
+- `console/server.py`：FastAPI 工厂 `create_app(bench_dir)`，只读路由 `/api/health`、`/api/runs`（model/label/mode/commit/tag/limit）、`/api/runs/{run_id}`、`/api/compare`（阈值参数），静态资源 `GET /`、`/static/*`；空目录不创建 DB；CLI `python -m console.server --port 8000`（默认 `127.0.0.1`；数据目录默认 `out`，自动识别 `out/bench`）；
+- `console/static/`：原生 JS + SVG 图表，零外部依赖/无构建；统一浅色/深色 CSS 变量与验证过的色板；图表带 hover tooltip、可展开数据表和键盘可达的表格行；
+- 详情图表：延迟分位分组柱状、队列/KV/显存/缓存命中率折线、输入 tokens vs TTFT 散点；Compare 使用两个独立单位图表（ms / tok/s）并展示回归徽标；
+- Legacy JSON 适配：`tools/benchkit/adapters.py` + `console/catalog.py` 只读解析 `out/**/golden.json`（golden/paged/continuous/naive）与 `out/bench/*_hf.json`，产出统一模型（`source/artifact_kind/capabilities/cases/logits`）；`golden` 仅正确性、`paged` 为 decode_only、`continuous` 指标推导并标注；`/api/runs` 支持 `source/kind` 过滤，`/api/compare` 增加 token 级正确性对比与 `comparison_mode`（无 timing 时仅正确性对比；同模型跨来源允许性能对比；无任何可比维度时明确判不兼容）；Compare 视图提供与 Runs 一致的筛选行、可比较 candidate 过滤、交换按钮与数据属性差异卡片（模型/Label/Mode/来源/类型 + 统计口径差异）；`logits.npz` 仅 stat 不加载。
+
+```bash
+# CPU 单测（legacy 适配器 + API + 前端资源/DOM id/JS 语法）
+pytest tests/test_console_adapters.py tests/test_console_api.py -q
+
+# 生成示例数据并启动控制台；--append-log 兼容
+python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
+    --append-log --log-stage 6 --log-note "P4 console demo"
+python -m console.server --host 127.0.0.1 --port 8000
+```
+
+---
+
+## 附录 B：Bench Schema v2（引擎维度与工作负载改造）
+
+详见 [docs/bench-engine-dimensions-plan.zh-CN.md](docs/bench-engine-dimensions-plan.zh-CN.md)。
+
+```mermaid
+flowchart TD
+    P["Profile(workload/engine)<br/>interactive / long_context /<br/>concurrency_sweep / prefix_cache / offline"] --> C["cases 矩阵<br/>experiment_id / case_id / sweep_axis"]
+    C --> R{"serving / offline"}
+    R -->|serving| A["/api/engine + /stats + sampler<br/>实际 attention / KV pool / 显存 headroom / cached tokens"]
+    R -->|offline| O["LLM 实际 Engine/Scheduler 值"]
+    A --> SPEC["WorkloadSpec + EngineSpec + EnvironmentSpec<br/>tools/benchkit/spec.py"]
+    O --> SPEC
+    SPEC --> REC["RunRecord schema_version=2<br/>extended MetricSummary / RequestRecord"]
+    REC --> DB["RunStore SQLite 维度列 + spec JSON"]
+    DB --> UI["Console：工作负载/引擎分组筛选<br/>Compare 组件差异 + 公平性/口径提示"]
+```
+
+落点：`tools/benchkit/{spec,schema,aggregate,store,profiles,runner,offline,client,sampler,adapters}.py`、`scripts/bench_serving.py`、`python/minisgl/{attention,metrics,scheduler,message,tokenizer,server}`、`console/{catalog,server}.py` + `console/static/*`。
+
+```bash
+# CPU 单测（含 v2 spec / 服务端观测 / runner / 控制台）
+pytest tests/test_bench_spec.py tests/test_bench_schema.py \
+       tests/test_bench_aggregate.py tests/test_bench_store.py \
+       tests/test_bench_client.py tests/test_bench_sampler.py \
+       tests/test_bench_profiles.py tests/test_bench_datasets.py \
+       tests/test_bench_server_ctl.py tests/test_bench_compare.py \
+       tests/test_bench_offline.py tests/test_bench_runner.py \
+       tests/test_bench_serving.py tests/test_metrics_stats.py \
+       tests/test_scheduler_stats.py tests/test_server_stats.py \
+       tests/test_console_adapters.py tests/test_console_api.py -q
+
+# GPU 主机：四个内置场景（均支持 --append-log）
+python -m tools.benchkit.runner --profile interactive --append-log --log-stage 6
+python -m tools.benchkit.runner --profile long_context --append-log --log-stage 6
+python -m tools.benchkit.runner --profile concurrency_sweep --append-log --log-stage 6
+python -m tools.benchkit.runner --profile prefix_cache --append-log --log-stage 6
 ```

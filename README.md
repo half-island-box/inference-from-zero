@@ -15,9 +15,13 @@
 | 4 分块预填充 | 代码与 CPU 测试完成，待在 GPU 上验收 | `scheduler/prefill.py` + `--max-prefill-length` + `--sched-policy` |
 | 5 前缀缓存 | 代码与 CPU 测试完成，待在 GPU 上验收 | `kvcache/radix_cache.py` + `--cache-type radix` |
 | 6 服务化 | 代码与 CPU 测试完成，待在 GPU 上验收 | `message/` + `tokenizer/` + `server/` + `scheduler/io.py` + `python -m minisgl` |
+| 7 高性能注意力后端 | 代码与 CPU 测试完成，待在 GPU 上验收 | `attention/fi.py` + `attention/fa.py` + `HybridBackend` + `--attn` |
+| 8 CUDA Graph | 代码与 CPU 测试完成，待在 GPU 上验收 | `engine/graph.py` + dummy 请求/页 + `--cuda-graph-max-bs` / `--cuda-graph-bs` |
 | Bench 闭环 P1 | 数据协议 + 结构化落盘 + 异步客户端（CPU 测试完成） | `tools/benchkit/` + `scripts/bench_serving.py --record` |
 | Bench 闭环 P2 | 服务端 `/stats` + `/metrics`、真实 usage、压测采样（CPU 测试完成） | `python/minisgl/metrics/` + `tools/benchkit/sampler.py` |
 | Bench 闭环 P3 | 统一 runner / profile 矩阵 / 基线与回归 / 离线适配 / 稳态吞吐（CPU 测试完成） | `tools/benchkit/{profiles,server_ctl,runner,compare,offline}.py` |
+| Bench 闭环 P4 | Web 控制台 MVP：Runs / Detail / Compare（CPU 测试完成） | `console/server.py` + `console/static/` |
+| Bench schema v2 | 引擎维度 / 工作负载 spec、四场景 profile、新指标、分组筛选与组件差异（CPU 测试完成） | `tools/benchkit/spec.py` + `python/minisgl` 观测扩展 + `console/` |
 
 ## 环境要求
 
@@ -306,7 +310,7 @@ python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
 - `attention/utils.py`：`BaseCaptureData`，为阶段 8 CUDA Graph 预留静态 buffer；
 - `env.py`：`MINISGL_FLASHINFER_USE_TENSOR_CORES` 覆盖 tensor core 策略（默认 GQA≥4 时启用）。
 
-FlashInfer 支持 `page_size = 1/16/32/64/128`，其它页大小会显式报错。FlashAttention（`fa.py`）与 TensorRT-LLM 后端尚未接入。
+FlashInfer 支持 `page_size = 1/16/32/64/128`，其它页大小会显式报错。FlashAttention（`fa.py`，基于 `sgl_kernel.flash_attn`，`--attn fa`）已接入，可单独使用或与 FI 混合；TensorRT-LLM 后端尚未接入。
 
 ```bash
 # CPU：注册表 / auto 回退 / HybridBackend 分派 / capture buffer
@@ -316,7 +320,7 @@ pytest tests/test_attention_registry.py -q
 uv pip install -e ".[flashinfer]" --torch-backend=cu128
 pytest tests/test_flashinfer_backend.py -m gpu -q
 
-# GPU：生成与压测（--attn torch|fi|auto|prefill,decode）
+# GPU：生成与压测（--attn torch|fi|fa|auto|prefill,decode）
 python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --page-size 128 \
     --attn fi --bench-num-requests 32 --bench-input-len 512 \
     --bench-output-len 32 --append-log --log-stage 7
@@ -324,7 +328,37 @@ python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 128 \
     --attn auto --cache-type radix --max-running-requests 50 --port 1919
 ```
 
-## Bench 闭环（P1–P3）
+## 阶段 8：CUDA Graph
+
+阶段 8 为 decode 捕获静态计算图，通过 replay 消除逐 kernel 的 CPU launch 开销：
+
+- `engine/graph.py`：`GraphRunner` / `GraphCaptureBuffer`，按 `[1, 2, 4] + range(8, max_bs+1, 8)` 分桶（或 `--cuda-graph-bs` 显式指定），capture 时 warmup、共享 memory pool，replay 前把真实 batch 拷入静态 buffer；
+- `engine/engine.py`：dummy 请求（`table_idx=max_running_req`，page_table 最后一行指向 dummy page）、初始化 `GraphRunner`、`forward_batch` 走 graph replay、`cuda_graph_info()` 供观测；
+- `attention/{fi,fa}.py`：实现 `init_capture_graph` / `prepare_for_capture` / `prepare_for_replay` 与 `supports_cuda_graph`；`torch` 参考后端不捕获，开启 graph 时明确报错；
+- `scheduler/scheduler.py` / `scheduler/batch.py`：decode 组 batch 先 `pad_batch` 填充 dummy 请求，再只为真实请求分配页；metadata / 输出处理仍只针对真实请求；
+- `server/args.py` / `scripts/generate_continuous.py` / `tools/benchkit`：`--cuda-graph-max-bs`（默认 `0` 关闭，保持阶段 7 行为）与 `--cuda-graph-bs`（逗号分隔，优先于 max-bs）；`/stats`、`/api/engine` 与 schema v2 `engine.cuda_graph` 记录实际捕获桶。
+
+```bash
+# CPU：分桶 / 静态缓冲 / pad / replay / 调度接线 / 参数与 bench 接线
+pytest tests/test_cuda_graph.py -q
+
+# GPU：CUDA Graph on/off 在 bs 1..8 逐 token 一致（fi / fa）
+CUDA_VISIBLE_DEVICES=1 pytest tests/test_cuda_graph_gpu.py -m gpu -q
+
+# GPU：生成 / 压测（需要 --attn fi 或 fa；KV 池显式限页）
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 16 --num-pages 512 --attn fi --cuda-graph-max-bs 32 \
+    --bench-num-requests 32 --bench-input-len 512 --bench-output-len 32 \
+    --append-log --log-stage 8
+python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 16 \
+    --num-pages 512 --attn fi --cuda-graph-max-bs 32 --cache-type radix \
+    --max-running-requests 50 --port 1919
+curl -s http://127.0.0.1:1919/api/engine   # 查看 engine.cuda_graph
+```
+
+完整 GPU 验证 / A/B / 剖析命令与架构图见 [reproduction-roadmap.zh-CN.md](reproduction-roadmap.zh-CN.md) 阶段 8。
+
+## Bench 闭环（P1–P4）
 
 方案文档：[docs/bench-console-plan.zh-CN.md](docs/bench-console-plan.zh-CN.md)。P1 提供压测结果的数据协议、异步流式客户端与结构化落盘：
 
@@ -352,6 +386,20 @@ P3 统一闭环：
 - `tools/benchkit/compare.py`：延迟/吞吐/失败回归阈值、兼容性校验、`latest` 基线匹配与独立对比 CLI；
 - `tools/benchkit/aggregate.py`：steady-state 解码吞吐与 goodput 写入 summary 与 SQLite（旧库自动补列）。
 
+P4 Web 控制台：
+
+- `console/server.py`：只读 FastAPI 后端（`/api/health`、`/api/runs`、`/api/runs/{run_id}`、`/api/compare`）与静态前端服务，默认绑定 `127.0.0.1:8000`；
+- `console/static/`：原生 JS + SVG 单页（Runs 列表过滤与分页 / Run 详情 KPI 与图表 / Compare 对比视图，Compare 同样支持模型/Label/Mode/来源/类型/Tag/Commit 筛选，仅展示可比较的 candidate，并展示两份数据的模型/Label/Mode/来源/类型差异与统计口径差异），零外部依赖、浅色与深色主题；
+  - Runs 支持服务端分页（`page` + `per_page`，响应头 `X-Total-Count`）与删除按钮（仅 `bench_store` 记录，`DELETE /api/runs/{run_id}` 同时清理产物目录、experiment manifest 与 case aggregate；legacy JSON 只读返回 403）；
+  - Run 详情展示正确性输出明细（`correctness_outputs`）与 profiler trace 下载（`/api/runs/{run_id}/profile_trace`）；实验聚合对比支持“单 Run / 实验聚合”切换与可点击 repeat run 链接；one_batch 指标有专用 KPI/图表；
+- Legacy JSON 只读适配：`tools/benchkit/adapters.py` + `console/catalog.py` 自动识别 `out/bench/*_hf.json` 与 `out/*/model/golden.json`（golden 仅正确性、paged decode_only、continuous 全 timing 推导标注），支持来源/类型过滤、Cases 明细与 token 级正确性对比；`logits.npz` 仅显示文件大小不加载。
+- Schema v2（`tools/benchkit/spec.py`）：RunRecord 记录工作量形态（scenario/并发/长度/共享前缀/cache_state）、注意力后端、KV Cache 管理与容量、显存预算/headroom、调度器模式/策略、并行方式、模型/KV 量化、CUDA Graph、实验 `experiment_id/case_id/sweep_axis`；内置 `interactive / long_context / concurrency_sweep / prefix_cache` profile；服务端新增 `/api/engine`、`/stats` 扩展、`--sched-policy`、请求级 `cached_prompt_tokens`；指标新增 p95、prompt/prefill 吞吐、KV 峰值利用率、显存 headroom、冷/热前缀 TTFT。控制台 Runs/Compare 按引擎组件分组筛选与差异展示，并在工作负载/模型不一致时给出公平性提示。详见 [docs/bench-engine-dimensions-plan.zh-CN.md](docs/bench-engine-dimensions-plan.zh-CN.md)。
+- GPU 验证工具补齐（详见 [docs/gpu-validation-workflow.zh-CN.md](docs/gpu-validation-workflow.zh-CN.md)）：
+  - 重复聚合 `tools/benchkit/repeats.py`：`--repeats N` 共享 `case_id`、写 `aggregates/<experiment_id>/<case_id>.json`（median/mean/min/max/std/cv），Compare 使用中位数并提示方差；
+  - 实验级对比 `tools/benchkit/experiments.py`：manifest `experiments/<exp>.json`、`--baseline-experiment <id|latest[:profile]>` 按 `case_id` 自动配对、`compare --list-experiments`，控制台 Compare 支持实验聚合模式（`/api/experiments`、`/api/compare_experiments`）；
+  - 正确性门禁 `tools/benchkit/correctness.py`：runner `--correctness-check {golden,serving-offline,outputs}` 写入 `RunRecord.correctness` 与 `correctness_outputs.jsonl`，失败默认跳过性能并退出 1，Compare 自动做输出级比对；
+  - 单 batch 微基准 `tools/benchkit/one_batch.py`（及 `--profile one_batch`）与 profiler 钩子：`/start_profile`、`/stop_profile`、runner/one_batch `--profile-trace-dir` 导出 chrome trace。
+
 ```bash
 uv pip install -e ".[dev]" --torch-backend=cu128   # 已包含 aiohttp
 
@@ -370,7 +418,29 @@ python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
     --baseline latest --append-log --log-stage 6 --log-note "P3 smoke"
 python -m tools.benchkit.runner --profile matrix --bench-dir out/bench
 python -m tools.benchkit.runner --profile offline --mode offline
+python -m tools.benchkit.runner --profile interactive --append-log --log-stage 6
+python -m tools.benchkit.runner --profile long_context --append-log --log-stage 6
+python -m tools.benchkit.runner --profile concurrency_sweep --append-log --log-stage 6
+python -m tools.benchkit.runner --profile prefix_cache --append-log --log-stage 6
 python -m tools.benchkit.compare --bench-dir out/bench --baseline latest --candidate <run_id>
+
+# 重复聚合 / 实验级 baseline / 正确性门禁 / 单 batch 微基准 / profiler
+python -m tools.benchkit.runner --profile interactive --experiment-id exp-base \
+    --repeats 3 --append-log --log-stage 6
+python -m tools.benchkit.runner --profile interactive --experiment-id exp-cand \
+    --baseline-experiment exp-base --repeats 3 --append-log --log-stage 6
+python -m tools.benchkit.runner --profile offline --correctness-check golden \
+    --correctness-golden-path out/golden/Qwen__Qwen3-0.6B/golden.json \
+    --append-log --log-stage 6
+python -m tools.benchkit.runner --profile interactive --correctness-check serving-offline \
+    --base-url http://127.0.0.1:1919 --append-log --log-stage 6
+python -m tools.benchkit.runner --profile interactive --profile-trace-dir out/profiles \
+    --append-log --log-stage 6
+python -m tools.benchkit.one_batch --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --attn fi --batch-sizes 1,4,16,32 --input-len 1024 --output-len 32 \
+    --repeat 3 --profile-trace-dir out/profiles --append-log --log-stage 6
+python -m tools.benchkit.compare --bench-dir out/bench \
+    --baseline-experiment exp-base --candidate-experiment exp-cand --append-log --log-stage 6
 
 # CPU 单测（假 SSE 服务端 / 假后端 / 小模型）
 pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
@@ -380,7 +450,11 @@ pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
        tests/test_server_stats.py tests/test_bench_profiles.py \
        tests/test_bench_datasets.py tests/test_bench_server_ctl.py \
        tests/test_bench_compare.py tests/test_bench_offline.py \
-       tests/test_bench_runner.py -q
+       tests/test_bench_runner.py tests/test_bench_spec.py \
+       tests/test_bench_repeats.py tests/test_bench_experiments.py \
+       tests/test_bench_correctness.py tests/test_bench_one_batch.py \
+       tests/test_scheduler_profiler.py tests/test_console_experiments.py \
+       tests/test_console_api.py tests/test_console_adapters.py -q
 ```
 
 ## 采样语义（后续所有阶段复用）
@@ -417,7 +491,7 @@ scripts/
 docs/
   bench-console-plan.zh-CN.md # Bench 闭环与 Web 控制台方案
 tools/
-  benchkit/              # Bench 闭环：schema / client / datasets / aggregate / store / sampler / profiles / server_ctl / runner / compare / offline
+  benchkit/              # Bench 闭环：schema / spec / client / datasets / aggregate / store / sampler / profiles / server_ctl / runner / compare / offline / adapters
   reference_hf.py        # 黄金基线：greedy 生成 + logits
   compare.py             # 与基线对比（token 精确 / logits 容差）
   bench.py               # TTFT / ITL / 吞吐 / 峰值显存
@@ -462,12 +536,19 @@ tests/
   test_metrics_stats.py  # P2 调度器统计快照 / Prometheus 导出（CPU）
   test_scheduler_stats.py # P2 Scheduler 埋点 / 前缀命中 / usage 回调（CPU）
   test_server_stats.py   # P2 /stats /metrics / 流与非流式 usage（CPU）
-  test_bench_profiles.py # P3 profile 加载与矩阵展开（CPU）
+  test_bench_profiles.py # P3/P4 profile 加载与矩阵/场景展开（CPU）
+  test_bench_spec.py     # Schema v2 工作负载/引擎组件 spec 校验（CPU）
   test_bench_datasets.py # P3 文本/共享前缀/token/tokenizer 精确 prompt（CPU）
   test_bench_server_ctl.py # P3 服务子进程启停与健康检查（CPU）
   test_bench_compare.py  # P3 基线对比与回归退出码（CPU）
   test_bench_offline.py  # P3 离线引擎基准适配（CPU 小模型）
   test_bench_runner.py   # P3 统一 runner 端到端（CPU 假服务/子进程）
+  test_console_api.py    # P4 控制台 API / 静态资源 / 前端 DOM 与语法（CPU）
+  test_console_adapters.py # P4 legacy JSON 只读适配与正确性对比（CPU）
+console/
+  server.py              # P4 只读 FastAPI 后端（v2 维度筛选 + 组件差异）
+  catalog.py             # P4 统一 Catalog（bench store + legacy JSON）
+  static/                # P4 单页前端（index.html / app.js / styles.css）
   fake_openai_server.py  # 测试用假 OpenAI 兼容服务
   test_model_dir.py      # 模型下载目录解析（CPU）
   test_memory.py         # 显存统计绑定设备（CPU）

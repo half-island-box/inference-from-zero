@@ -49,6 +49,16 @@ def model_slug(model_name: str) -> str:
     return model_name.rstrip("/").replace("/", "__")
 
 
+def _parse_graph_bs(text: str) -> tuple[int, ...]:
+    try:
+        values = tuple(sorted({int(part.strip()) for part in text.split(",") if part.strip()}))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid --cuda-graph-bs: {text!r}") from exc
+    if not values or any(value < 1 for value in values):
+        raise argparse.ArgumentTypeError("--cuda-graph-bs must be a positive int list")
+    return values
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--model", default="Qwen/Qwen3-0.6B", help="model id or local path")
@@ -85,6 +95,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=validate_attn_backend,
         default="torch",
         help="attention backend: torch / fa / fi / auto，或 'prefill,decode' 混合",
+    )
+    parser.add_argument(
+        "--cuda-graph-max-bs",
+        type=int,
+        default=0,
+        help="CUDA Graph 最大捕获 batch size；0 关闭（需配合 --attn fi 或 fa）",
+    )
+    parser.add_argument(
+        "--cuda-graph-bs",
+        type=_parse_graph_bs,
+        default=None,
+        help="显式指定 CUDA Graph 捕获 batch size 列表（逗号分隔）",
     )
     parser.add_argument("--max-tokens", type=int, default=32)
     parser.add_argument("--ignore-eos", action="store_true")
@@ -128,6 +150,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--max-prefill-length must be >= 1")
     if args.warmup < 0:
         parser.error("--warmup must be >= 0")
+    if args.cuda_graph_max_bs < 0:
+        parser.error("--cuda-graph-max-bs must be >= 0")
     return args
 
 
@@ -160,6 +184,7 @@ def _meta(args: argparse.Namespace, llm: LLM) -> dict[str, Any]:
         "max_running_req": llm.engine.max_running_req,
         "max_extend_tokens": llm.scheduler.prefill_manager.max_extend_tokens,
         "sched_policy": llm.scheduler.sched_policy,
+        "cuda_graph": llm.engine.cuda_graph_info(),
         "torch_version": torch.__version__,
         "transformers_version": transformers.__version__,
         "cuda_device": (
@@ -181,7 +206,7 @@ def _log_header(args: argparse.Namespace, meta: dict[str, Any], title: str) -> l
         f"max_running_req={meta['max_running_req']}, "
         f"max_extend_tokens={meta['max_extend_tokens']}, "
         f"sched_policy={meta['sched_policy']}, cache={args.cache_type}, "
-        f"attn={meta['attn_backend']}",
+        f"attn={meta['attn_backend']}, cuda_graph={meta['cuda_graph']}",
         f"- warmup: {args.warmup} 次（不计时）",
     ]
 
@@ -429,6 +454,8 @@ def main(argv: list[str] | None = None) -> int:
         cache_type=args.cache_type,
         attention_backend=args.attn,
         record_prefill_logits=not bench,
+        cuda_graph_max_bs=args.cuda_graph_max_bs,
+        cuda_graph_bs=args.cuda_graph_bs,
     )
     meta = _meta(args, llm)
 

@@ -34,7 +34,7 @@ class SchedulerIO:
         create_detokenizer: bool,
     ) -> None:
         self.recv = ZmqPullQueue(backend_addr, create=True, decoder=BaseBackendMsg.decoder)
-        self._usage: dict[int, tuple[int, int]] = {}
+        self._usage: dict[int, tuple[int, int, int]] = {}
         # ExitMsg 也走这条通道，所以队列元素类型放宽为 Any
         self.send: ZmqPushQueue[Any] = ZmqPushQueue(
             detokenizer_addr, create=create_detokenizer, encoder=BaseTokenizerMsg.encoder
@@ -57,17 +57,23 @@ class SchedulerIO:
                 messages.append(msg)
         return messages
 
-    def record_usage(self, uid: int, prompt_tokens: int, completion_tokens: int) -> None:
+    def record_usage(
+        self,
+        uid: int,
+        prompt_tokens: int,
+        completion_tokens: int,
+        cached_tokens: int = 0,
+    ) -> None:
         """Scheduler 完成请求时回调；结果随最后一个 DetokenizeMsg 发给前端。"""
-        self._usage[uid] = (prompt_tokens, completion_tokens)
+        self._usage[uid] = (prompt_tokens, completion_tokens, cached_tokens)
 
     def send_result(self, replies: list[tuple[int, int, bool, bool]]) -> None:
         # (uid, next_token, finished, skip_token) -> DetokenizeMsg
         msgs: list[BaseTokenizerMsg] = []
         for uid, token, finished, skip in replies:
-            prompt_tokens = completion_tokens = 0
+            prompt_tokens = completion_tokens = cached_tokens = 0
             if finished:
-                prompt_tokens, completion_tokens = self._usage.pop(uid, (0, 0))
+                prompt_tokens, completion_tokens, cached_tokens = self._usage.pop(uid, (0, 0, 0))
             msgs.append(
                 DetokenizeMsg(
                     uid=uid,
@@ -76,6 +82,7 @@ class SchedulerIO:
                     skip_token=skip,
                     prompt_tokens=prompt_tokens,
                     completion_tokens=completion_tokens,
+                    cached_tokens=cached_tokens,
                 )
             )
         if len(msgs) > 1:

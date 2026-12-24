@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping
 
 from tools.benchkit.schema import MetricSummary, RequestRecord
 
-PERCENTILES = (50, 90, 99)
+PERCENTILES = (50, 90, 95, 99)
 SLO_KEYS = ("ttft", "tpot", "e2el")
 
 
@@ -144,7 +144,7 @@ def summarize(
             raise ValueError(f"unknown SLO metrics: {sorted(unknown)}")
         goodput = _goodput(ok_records, total, wall, slo_ms)
 
-    return MetricSummary(
+    summary = MetricSummary(
         ok=len(ok_records),
         failed=failed,
         total=total,
@@ -162,4 +162,194 @@ def summarize(
         steady_state_output_throughput_tok_s=steady_tput,
         steady_state_duration_s=steady_duration,
         steady_state_tokens=steady_tokens,
+        prompt_throughput_tok_s=input_tokens / wall if wall > 0 else 0.0,
     )
+    _attach_prefix_cache_metrics(summary, ok_records)
+    return summary
+
+
+def _attach_prefix_cache_metrics(summary: MetricSummary, ok_records: list[RequestRecord]) -> None:
+    cold_ttfts = [
+        record.ttft_ms
+        for record in ok_records
+        if record.cache_phase == "cold" and record.ttft_ms is not None
+    ]
+    warm_ttfts = [
+        record.ttft_ms
+        for record in ok_records
+        if record.cache_phase == "warm" and record.ttft_ms is not None
+    ]
+    cached_total = sum(record.cached_tokens for record in ok_records)
+    prompt_total = sum(record.input_tokens for record in ok_records)
+    if prompt_total > 0 and cached_total > 0:
+        summary.kv.setdefault("prefix_cache_hit_rate", cached_total / prompt_total)
+    if not cold_ttfts and not warm_ttfts and cached_total == 0:
+        return
+    cold_p50 = percentile(cold_ttfts, 50) if cold_ttfts else None
+    cold_p95 = percentile(cold_ttfts, 95) if cold_ttfts else None
+    warm_p50 = percentile(warm_ttfts, 50) if warm_ttfts else None
+    warm_p95 = percentile(warm_ttfts, 95) if warm_ttfts else None
+    speedup = (
+        cold_p50 / warm_p50
+        if cold_p50 is not None and warm_p50 is not None and warm_p50 > 0
+        else None
+    )
+    summary.prefix_cache = {
+        "cold_ttft_p50_ms": cold_p50,
+        "cold_ttft_p95_ms": cold_p95,
+        "warm_ttft_p50_ms": warm_p50,
+        "warm_ttft_p95_ms": warm_p95,
+        "ttft_speedup": speedup,
+        "hit_rate": summary.kv.get("prefix_cache_hit_rate"),
+    }
+
+
+def enrich_summary_with_stats(
+    summary: MetricSummary, samples: list[dict[str, Any]]
+) -> MetricSummary:
+    """从 server_stats / sampler 样本提炼 KV 利用率、显存与 prefill 吞吐。"""
+    if not samples:
+        return summary
+    ordered = sorted(samples, key=lambda item: item.get("t_s", 0.0))
+    kv_utils: list[float] = []
+    used_tokens: list[float] = []
+    cache_pages: list[float] = []
+    token_capacity: int | None = None
+    prefix_hit: float | None = None
+    gpu_peak_used_gb: float | None = None
+    gpu_total_gb: float | None = None
+    gpu_min_free_gb: float | None = None
+    gpu_util_peak: float | None = None
+    torch_alloc_peak: float | None = None
+    torch_reserved_peak: float | None = None
+
+    def _max(current: float | None, value: Any) -> float | None:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            number = float(value)
+            return number if current is None else max(current, number)
+        return current
+
+    def _min(current: float | None, value: Any) -> float | None:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            number = float(value)
+            return number if current is None else min(current, number)
+        return current
+
+    for sample in ordered:
+        page_size = sample.get("page_size")
+        total_pages = sample.get("kv_total_pages")
+        used_pages = sample.get("kv_used_pages")
+        if isinstance(total_pages, int):
+            cap = sample.get("token_capacity") or sample.get("kv_token_capacity")
+            if isinstance(cap, int):
+                token_capacity = cap
+            elif isinstance(page_size, int):
+                token_capacity = total_pages * page_size
+        if isinstance(page_size, int) and isinstance(used_pages, int):
+            used_tokens.append(float(used_pages * page_size))
+        elif isinstance(sample.get("kv_used_tokens"), (int, float)):
+            used_tokens.append(float(sample["kv_used_tokens"]))
+        if isinstance(sample.get("kv_cache_pages"), (int, float)):
+            cache_pages.append(float(sample["kv_cache_pages"]))
+        util = sample.get("kv_utilization")
+        if not isinstance(util, (int, float)):
+            if isinstance(sample.get("kv_token_usage"), (int, float)):
+                util = sample["kv_token_usage"]
+            elif (
+                isinstance(total_pages, (int, float))
+                and total_pages > 0
+                and isinstance(used_pages, (int, float))
+            ):
+                util = used_pages / total_pages
+        if isinstance(util, (int, float)):
+            kv_utils.append(float(util))
+        if isinstance(sample.get("prefix_cache_hit_rate"), (int, float)):
+            prefix_hit = float(sample["prefix_cache_hit_rate"])
+
+        total_bytes = sample.get("gpu_memory_total_bytes")
+        if isinstance(total_bytes, (int, float)) and total_bytes > 0:
+            gpu_total_gb = max(gpu_total_gb or 0.0, total_bytes / 1024**3)
+        if isinstance(sample.get("gpu_mem_total_mb"), (int, float)):
+            gpu_total_gb = max(gpu_total_gb or 0.0, sample["gpu_mem_total_mb"] / 1024.0)
+        free_bytes = sample.get("gpu_memory_free_bytes")
+        if isinstance(free_bytes, (int, float)):
+            gpu_min_free_gb = _min(gpu_min_free_gb, free_bytes / 1024**3)
+        headroom_bytes = sample.get("gpu_memory_headroom_bytes")
+        if isinstance(headroom_bytes, (int, float)):
+            gpu_min_free_gb = _min(gpu_min_free_gb, headroom_bytes / 1024**3)
+        for key_factory in (
+            lambda: sample.get("gpu_memory_used_bytes"),
+            lambda: (
+                sample.get("gpu_mem_used_mb", 0) * 1024**2
+                if isinstance(sample.get("gpu_mem_used_mb"), (int, float))
+                else None
+            ),
+            lambda: sample.get("gpu_memory_reserved_bytes"),
+        ):
+            value = key_factory()
+            if isinstance(value, (int, float)) and value > 0:
+                gpu_peak_used_gb = _max(gpu_peak_used_gb, value / 1024**3)
+        if isinstance(sample.get("gpu_memory_allocated_bytes"), (int, float)):
+            torch_alloc_peak = _max(
+                torch_alloc_peak, sample["gpu_memory_allocated_bytes"] / 1024**3
+            )
+        if isinstance(sample.get("gpu_memory_reserved_bytes"), (int, float)):
+            torch_reserved_peak = _max(
+                torch_reserved_peak, sample["gpu_memory_reserved_bytes"] / 1024**3
+            )
+        if isinstance(sample.get("gpu_util_percent"), (int, float)):
+            gpu_util_peak = _max(gpu_util_peak, sample["gpu_util_percent"])
+
+    kv: dict[str, Any] = dict(summary.kv)
+    if token_capacity is not None:
+        kv["token_capacity"] = token_capacity
+    if used_tokens:
+        kv["used_tokens_peak"] = max(used_tokens)
+    if kv_utils:
+        kv["utilization_peak"] = max(kv_utils)
+        kv["utilization_avg"] = sum(kv_utils) / len(kv_utils)
+    if cache_pages:
+        kv["cache_pages_peak"] = max(cache_pages)
+    if prefix_hit is not None:
+        kv["prefix_cache_hit_rate"] = prefix_hit
+    summary.kv = kv
+
+    headroom_value = gpu_min_free_gb
+    if headroom_value is None and gpu_total_gb is not None and gpu_peak_used_gb is not None:
+        headroom_value = max(gpu_total_gb - gpu_peak_used_gb, 0.0)
+    memory = {
+        "gpu_total_memory_gb": gpu_total_gb,
+        "gpu_peak_used_gb": gpu_peak_used_gb,
+        "gpu_headroom_gb": headroom_value,
+        "gpu_utilization_pct_peak": gpu_util_peak,
+        "torch_peak_allocated_gb": torch_alloc_peak,
+        "torch_peak_reserved_gb": torch_reserved_peak,
+    }
+    summary.memory = {key: value for key, value in memory.items() if value is not None}
+    if summary.peak_memory_gb is None:
+        candidate = torch_reserved_peak or gpu_peak_used_gb
+        if candidate is not None:
+            summary.peak_memory_gb = candidate
+
+    first_tokens = None
+    first_time = None
+    last_tokens = None
+    last_time = None
+    for sample in ordered:
+        tokens = sample.get("prefill_tokens_total")
+        time_ms = sample.get("prefill_time_ms_total")
+        if not isinstance(tokens, (int, float)) or not isinstance(time_ms, (int, float)):
+            continue
+        if first_tokens is None:
+            first_tokens, first_time = float(tokens), float(time_ms)
+        last_tokens, last_time = float(tokens), float(time_ms)
+    if last_tokens is not None and last_time is not None:
+        delta_tokens = last_tokens - (first_tokens or 0.0)
+        delta_time_ms = last_time - (first_time or 0.0)
+        if delta_tokens > 0 and delta_time_ms > 0:
+            summary.prefill_throughput_tok_s = delta_tokens / (delta_time_ms / 1000.0)
+        elif last_tokens > 0 and last_time > 0:
+            summary.prefill_throughput_tok_s = last_tokens / (last_time / 1000.0)
+    if prefix_hit is not None and summary.prefix_cache is not None:
+        summary.prefix_cache["hit_rate"] = prefix_hit
+    return summary

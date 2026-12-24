@@ -30,6 +30,15 @@ class ClientConfig:
     temperature: float = 0.0
 
 
+def _extract_cached_tokens(usage: dict[str, Any]) -> int:
+    value = usage.get("cached_prompt_tokens")
+    if not isinstance(value, int):
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, dict):
+            value = details.get("cached_tokens")
+    return int(value) if isinstance(value, int) and value > 0 else 0
+
+
 def _extract_content(choice: dict[str, Any]) -> str:
     delta = choice.get("delta") or {}
     if delta.get("content"):
@@ -83,6 +92,7 @@ async def _request_one(
                 usage = data.get("usage") or {}
                 completion_tokens = int(usage.get("completion_tokens") or 0)
                 prompt_tokens = int(usage.get("prompt_tokens") or 0)
+                cached_tokens = _extract_cached_tokens(usage)
                 output_tokens = (
                     completion_tokens if completion_tokens > 0 else max(1, len(str(content)) // 4)
                 )
@@ -97,6 +107,7 @@ async def _request_one(
                     output_tokens=output_tokens,
                     input_tokens=prompt_tokens,
                     finish_reason=choice.get("finish_reason"),
+                    cached_tokens=cached_tokens,
                 )
 
             ttft_ms: float | None = None
@@ -105,6 +116,7 @@ async def _request_one(
             pieces = 0
             usage_tokens = 0
             prompt_tokens = 0
+            cached_tokens = 0
             finish_reason: str | None = None
 
             async for raw in resp.content:
@@ -127,6 +139,9 @@ async def _request_one(
                         usage_tokens = int(usage["completion_tokens"])
                     if int(usage.get("prompt_tokens") or 0) > 0:
                         prompt_tokens = int(usage["prompt_tokens"])
+                    cached_value = _extract_cached_tokens(usage)
+                    if cached_value > 0:
+                        cached_tokens = cached_value
 
                 choices = chunk.get("choices") or []
                 if not choices:
@@ -167,6 +182,7 @@ async def _request_one(
                 output_tokens=output_tokens,
                 input_tokens=prompt_tokens,
                 finish_reason=finish_reason,
+                cached_tokens=cached_tokens,
             )
     except asyncio.TimeoutError:
         return _failed_record(index, start, bench_start, "timeout")

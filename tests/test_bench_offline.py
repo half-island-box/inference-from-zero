@@ -147,8 +147,23 @@ def test_execute_offline_run_and_run_profile(tmp_path: Path) -> None:
     assert record.meta.mode == "offline"
     assert record.meta.model == "tiny"
     assert record.config["mode"] == "offline"
+    assert record.schema_version == 2
+    assert record.experiment_id is None
+    assert record.case_id
+    assert record.workload["scenario"] == "custom"
+    assert record.workload["num_requests"] == 2
+    assert record.engine["model"]["id"] == "tiny"
+    assert record.engine["attention"]["backend"] == "torch"
+    assert record.engine["kv_cache"]["management"] == "radix"
+    assert record.engine["kv_cache"]["page_size"] == 4
+    assert record.engine["kv_cache"]["token_capacity"] == 512 * 4
+    assert record.engine["scheduler"]["policy"] == "prefill_first"
+    assert record.engine["parallelism"]["type"] == "single"
+    assert record.engine["cuda_graph"]["enabled"] is False
+    assert record.environment["torch_version"]
     assert record.summary.ok == 2
     assert record.summary.steady_state_output_throughput_tok_s is not None
+    assert record.summary.prompt_throughput_tok_s > 0
     saved = store.get(record.meta.run_id)
     assert saved is not None
     assert saved.meta.run_id == record.meta.run_id

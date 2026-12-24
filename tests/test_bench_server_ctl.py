@@ -59,6 +59,7 @@ def test_build_server_command() -> None:
             "silent_output": True,
             "log_level": None,
             "stats_interval": 0.2,
+            "sched_policy": "decode_first",
         },
         python_executable="/usr/bin/python",
     )
@@ -69,6 +70,7 @@ def test_build_server_command() -> None:
     assert "--silent-output" in cmd
     assert "--log-level" not in cmd
     assert cmd[cmd.index("--stats-interval") + 1] == "0.2"
+    assert cmd[cmd.index("--sched-policy") + 1] == "decode_first"
     assert base_url_from_config({"host": "0.0.0.0", "port": 3000}) == "http://0.0.0.0:3000"
     assert base_url_from_config({}) == "http://127.0.0.1:1919"
     with pytest.raises(KeyError, match="unknown server config key"):

@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -29,6 +30,10 @@ SERVER_ARG_FLAGS: dict[str, str] = {
     "max_extend_tokens": "--max-extend-length",
     "max_prefill_length": "--max-prefill-length",
     "cache_type": "--cache-type",
+    "sched_policy": "--sched-policy",
+    "scheduler_policy": "--sched-policy",
+    "cuda_graph_max_bs": "--cuda-graph-max-bs",
+    "cuda_graph_bs": "--cuda-graph-bs",
     "host": "--host",
     "port": "--port",
     "num_tokenizer": "--num-tokenizer",
@@ -55,8 +60,11 @@ def build_server_command(
             if value:
                 cmd.append(flag)
         elif isinstance(value, (list, tuple)):
-            for item in value:
-                cmd.extend([flag, str(item)])
+            if key == "cuda_graph_bs":
+                cmd.extend([flag, ",".join(str(item) for item in value)])
+            else:
+                for item in value:
+                    cmd.extend([flag, str(item)])
         else:
             cmd.extend([flag, str(value)])
     return cmd
@@ -66,6 +74,35 @@ def base_url_from_config(config: Mapping[str, Any]) -> str:
     host = str(config.get("host", "127.0.0.1"))
     port = int(config.get("port", 1919))
     return f"http://{host}:{port}"
+
+
+def fetch_engine_info(
+    base_url: str,
+    *,
+    attempts: int = 1,
+    timeout_s: float = 1.0,
+    delay_s: float = 0.1,
+) -> dict[str, Any] | None:
+    url = base_url.rstrip("/") + "/api/engine"
+    for attempt in range(max(attempts, 1)):
+        try:
+            with urllib.request.urlopen(url, timeout=timeout_s) as response:
+                if response.status == 200:
+                    data = json.loads(response.read().decode("utf-8"))
+                    if (
+                        isinstance(data, dict)
+                        and data.get("available", True)
+                        and data.get("engine")
+                    ):
+                        return data
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+        except Exception:
+            pass
+        if attempt + 1 < attempts:
+            time.sleep(delay_s)
+    return None
 
 
 def check_health(base_url: str, *, health_path: str = "/v1", timeout_s: float = 1.0) -> bool:

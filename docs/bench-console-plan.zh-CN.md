@@ -1,5 +1,7 @@
 # Bench 闭环与 Web 控制台实施方案
 
+> P4 之后的引擎维度 / 工作负载 / schema v2 改造见 [bench-engine-dimensions-plan.zh-CN.md](bench-engine-dimensions-plan.zh-CN.md)。
+
 参考官方 sglang 的 benchmark 设计（`python/sglang/benchmark/` 的 serving / goodput / stream_metrics 与
 服务端 `/metrics`），在本仓库搭建一个最小可用的 bench 闭环，并提供只读 Web 控制台查看历史与对比。
 
@@ -79,9 +81,13 @@ tools/benchkit/              # 压测与闭环（纯 CPU 可测；避免与已�
   runner.py                  # [P3] 统一入口 python -m tools.benchkit.runner
   compare.py                 # [P3] 基线对比、回归判定、退出码
 
-console/                     # [P4] 尚未实现
-  server.py                  # FastAPI：/api/runs、/api/runs/{id}、/api/compare、/api/live
-  static/                    # 单页前端（ECharts 本地 vendor，无 node 构建）
+console/                     # [P4] 只读 Web 控制台
+  __init__.py
+  server.py                  # FastAPI：/api/health、/api/runs、/api/runs/{id}、/api/compare + 静态资源
+  static/
+    index.html               # 单页结构（Runs / Detail / Compare）
+    app.js                   # 原生 JS + SVG 图表（零外部依赖，无 node 构建）
+    styles.css               # 浅色/深色主题与 dataviz 调色板 CSS 变量
 ```
 
 ### 3.1 存储布局
@@ -110,11 +116,12 @@ SQLite 只存索引和 KPI 列，明细在 JSON/JSONL；把 `out/bench` 从 GPU 
 ## 4. Web 控制台（MVP）
 
 - 只读 SQLite/JSON，默认绑定 `127.0.0.1:8000`
+- P4 采用原生 JS + SVG 图表，零外部依赖、无需 node 构建（不引入 ECharts 等大体积资源）
 - 页面：
-  1. **Runs 列表**：按 model/commit/label/tag 筛选，展示核心 KPI
-  2. **Run 详情**：KPI 卡片、延迟分位/分布、吞吐与并发随时间、服务端指标时序、配置快照、请求散点
-  3. **Compare**：选择 A/B 两个 run，并排 delta%、双线图、回归标记、正确性结果
-  4. **Live**（二期）：轮询运行中的 run，实时刷新
+  1. **Runs 列表**：按 model/label/mode/tag/commit 筛选，展示核心 KPI，行可键盘/点击进入详情
+  2. **Run 详情**：KPI 卡片、延迟分位柱状图、服务端时序（队列/KV 页/显存/缓存命中率）、请求散点、配置快照、正确性与请求明细
+  3. **Compare**：选择 A/B 两个 run、阈值、并排指标表与 delta%、延迟/吞吐对比图、回归标记、配置差异、正确性结果
+  4. **Live**（后续可选）：轮询运行中的 run，实时刷新
 
 ## 5. 阶段划分
 
@@ -606,7 +613,164 @@ python -m tools.benchkit.runner --profile offline --mode offline
 python -m tools.benchkit.compare --bench-dir out/bench --baseline latest --candidate <run_id>
 ```
 
-## 9. 关键设计与易错点
+## 9. P4 已实现架构（Web 控制台 MVP）
+
+P4 提供只读 Web 控制台，直接读取 `out/bench` 的 SQLite 与产物，不修改任何 run 数据。
+
+### 9.1 架构
+
+```mermaid
+flowchart LR
+    subgraph DISK["out/bench"]
+        DB["runs.sqlite3<br/>索引 + KPI + summary_json"]
+        ART["runs/&lt;run_id&gt;/<br/>config/metrics/requests/server_stats"]
+    end
+
+    subgraph SRV["console/server.py (FastAPI)"]
+        BE["ConsoleBackend<br/>has_store / list_runs / get_record"]
+        API1["GET /api/health"]
+        API2["GET /api/runs?model&label&mode&commit&tag&limit"]
+        API3["GET /api/runs/{run_id}"]
+        API4["GET /api/compare?baseline&candidate&thresholds"]
+        STATIC["GET / + /static/*"]
+    end
+
+    subgraph WEB["console/static (浏览器)"]
+        IDX["index.html"]
+        JS["app.js<br/>Runs / Detail / Compare"]
+        CSS["styles.css<br/>light/dark 主题变量"]
+        CHART["原生 SVG 图表<br/>分组柱状 / 折线 / 散点"]
+    end
+
+    DB --> BE
+    ART --> BE
+    BE --> API1
+    BE --> API2
+    BE --> API3
+    API4 --> BE
+    API2 --> JS
+    API3 --> JS
+    API4 --> JS
+    STATIC --> IDX
+    STATIC --> JS
+    STATIC --> CSS
+    JS --> CHART
+```
+
+### 9.2 后端 API（`console/server.py`）
+
+- `create_app(bench_dir="out") -> FastAPI`：工厂函数，默认传入 `out`（若直接包含 `runs.sqlite3` 则使用该目录，否则自动识别其下的 `bench/runs.sqlite3`）；测试可传入临时目录；模块级 `app = create_app()` 供 uvicorn 直接加载；
+- `ConsoleBackend`：`has_store` 检查 `runs.sqlite3` 是否存在（不存在时列表返回空、详情 404，不创建数据库）；`list_runs()` 复用 `RunStore.list_runs`；`get_record()` 复用 `RunStore.get`；
+- 路由：
+
+| 路由 | 说明 |
+| --- | --- |
+| `GET /api/health` | `{status, bench_dir, has_store}` |
+| `GET /api/runs` | 查询参数 `model/label/mode/commit/tag/limit(1..2000)`；返回列表，元素含核心 KPI、`tags`、`summary`（完整 MetricSummary，含 goodput/steady-state）与 `artifact_dir` |
+| `GET /api/runs/{run_id}` | 返回 `RunRecord.to_dict()`（meta/config/summary/requests/server_stats/correctness）；不存在 404 |
+| `GET /api/compare` | 查询参数 `baseline/candidate/latency_threshold/throughput_threshold`；复用 `compare.compare_runs`，附加 `baseline_meta/candidate_meta` 与双方 `correctness`；缺失 run 返回 404 |
+| `GET /`、`/static/*` | 返回单页 `index.html` 与静态资源 |
+
+- CLI：`python -m console.server --host 127.0.0.1 --port 8000`，默认只绑定本机；
+- 路由全部只读（GET），不提供任何写入/删除接口；
+- `RunStore.list_runs` 同步扩展了 `mode`、`git_commit` SQL 过滤，并在返回行中加入 `summary` 字段供控制台展示 goodput/稳态吞吐。
+
+### 9.3 前端（`console/static/`）
+
+- 单页无构建、无外部资源：`index.html` + `app.js` + `styles.css`；
+- **Runs 视图**：顶部一行筛选（模型/Label/Mode/Tag/Commit）→ 表格展示 run_id、时间、mode、模型、label、tags、ok/失败、TTFT/ITL p50·p99、TPOT p50、E2EL p50、输出/稳态吞吐、请求/秒、峰值显存、Goodput 达成率；行支持点击与 Enter 打开详情；
+- **Detail 视图**：
+  - KPI 卡片（请求数、TTFT/ITL/TPOT/E2EL 分位、输出/稳态吞吐、请求吞吐、峰值显存、Goodput）；
+  - 延迟分位分组柱状图（p50/p90/p99 × TTFT/ITL/TPOT/E2EL）；
+  - 服务端时序折线图（running/waiting 队列、KV 已用/缓存页、显存、前缀缓存命中率；无采样时显示空态）；
+  - 请求散点图（输入 tokens vs TTFT，成功/失败双系列，最近点 hover）；
+  - 配置快照 JSON、正确性 JSON、请求明细表（最多展示前 300 条，显示 ITL 中位数等）；
+- **Compare 视图**：顶部提供与 Runs 相同的筛选行（模型 / Label / Mode / 来源 / 类型 / Tag / Commit），筛选结果实时更新 baseline/candidate 下拉框与数量提示；candidate 仅列出与 baseline 同模型且在 timing 或 token 输出维度可比较的条目，支持交换按钮；选择 baseline/candidate 与延迟/吞吐阈值 → 调 `/api/compare` → PASS/FAIL 结论、对比模式徽标、回归指标徽标（图标+文字，不单靠颜色）、数据属性差异卡片（模型 / Label / Mode / 来源 / 类型逐项对比，标注一致/不同，并给出 timing 与推导指标的口径差异提示）、延迟（ms）与吞吐（tok/s）对比柱状图（两个独立坐标轴图表，避免混单位）、完整指标对比表（Baseline/Candidate/Delta/Delta%/状态）、配置差异表、正确性对比卡片与双方正确性 JSON；
+- **图表规范（dataviz）**：采用验证过的默认分类色板（浅色 `#257de0/#f47230/#00b894`，深色 `#338ced/#e76624/#00a888`，三系列全对通过 CVD 校验）；亮色低对比槽位通过图例文字、tooltip 与每个图表的「数据表」折叠表格提供 relief；单系列不显示图例；同一图表仅一个 y 轴；2px 折线、4px 圆角柱顶、柱间 2px 间隙、点标记表面描边；所有图表带 hover tooltip / 最近点高亮，并附可展开数据表；浅色/深色主题由 CSS 变量与 `prefers-color-scheme` 切换；
+- **安全**：所有来自后端的文本（run_id、tag、错误信息、配置值）通过 `textContent` / `createTextNode` 插入 DOM，不拼接 innerHTML。
+
+### 9.4 Legacy JSON 只读适配（P4 扩展）
+
+`out/` 除 `bench/` 外还有 `golden/`、`paged/`、`continuous/`、`radix_ps*/`、`stage7_fi/` 下的 `golden.json`，以及 `bench/*_hf.json`。它们不是 `RunRecord` 格式，由 `tools/benchkit/adapters.py` 与 `console/catalog.py` 只读适配后合并展示，不改原始文件、不写入 `runs.sqlite3`。
+
+```mermaid
+flowchart LR
+    subgraph OUT["out/"]
+        BS["bench/runs.sqlite3 + runs/"]
+        HF["bench/*_hf.json"]
+        GJ["*/<model>/golden.json<br/>(golden/paged/continuous/naive)"]
+        NPZ["logits.npz（仅 stat 大小，不加载）"]
+    end
+    subgraph ADP["tools/benchkit/adapters.py"]
+        A1["BenchStore（现有）"]
+        A2["HF bench JSON 适配"]
+        A3["golden/paged/continuous 适配"]
+    end
+    CAT["ConsoleCatalog<br/>合并 / 稳定 id / 过滤 / mtime 缓存"]
+    API["/api/runs · /api/runs/{id} · /api/compare"]
+    UI["Runs / Detail / Compare<br/>来源徽标 · 条件图表 · Cases 表 · 正确性卡片"]
+    BS --> A1
+    HF --> A2
+    GJ --> A3
+    NPZ -.-> A3
+    A1 --> CAT
+    A2 --> CAT
+    A3 --> CAT
+    CAT --> API --> UI
+```
+
+**映射口径**
+
+| 来源 | `artifact_kind` | `timing` | 指标与推导 | 正确性 |
+| --- | --- | --- | --- | --- |
+| `bench/runs.sqlite3` | `serving` / `offline` | `full` | 原有完整指标 | 原有 `correctness` 字段 |
+| `bench/*_hf.json` | `bench-hf` | `full` | 由 `per_request` 重算 p50/p90/p99；`wall_s`、吞吐、峰值显存取 summary；`e2el/tpot` 为推导值 | 无 token ids |
+| `golden`（无 timing） | `golden` | `none` | 仅 ok/failed/total；时延指标为空，不画性能图 | 20 条 `output_ids` 可逐 token 对比 |
+| `paged`（`decode_ms`） | `paged` | `decode_only` | ITL 取 `decode_ms`；TTFT/TPOT/E2EL 置空；wall/吞吐推导并标注 | 有 `output_ids` |
+| `continuous` / `naive` | `continuous` / `naive` | `full` | `ttft_ms/itl_ms`（或 `prefill_ms/decode_ms`）直接使用；`wall/e2e/tpot/吞吐/steady` 为推导并标注 | 有 `output_ids` |
+
+- 稳定 id：`legacy-<kind>-<相对路径slug>`（如 `legacy-continuous-radix_ps4__Qwen__Qwen3-0.6B`）；
+- 统一模型在 `RunRecord` 字段外附加 `source`、`artifact_kind`、`source_path`、`capabilities`（`timing/correctness/derived_metrics/has_server_stats/has_logits`）、`cases`、`logits`（文件路径/存在/大小）；
+- 缓存：`ConsoleCatalog` 按 `(path, mtime_ns, size)` 缓存解析结果；`logits.npz` 只做 `stat`，不读取二进制内容。
+
+**API 扩展**
+
+- `GET /api/runs` 新增 `source`（`bench_store|legacy_json`）、`kind` 过滤，返回项带 `source/artifact_kind/capabilities/source_path`；
+- `GET /api/runs/{run_id}` 支持 `legacy-...` id，返回 `cases/ capabilities/logits/config`；
+- `GET /api/compare`：
+  - 双方都有 timing 时执行现有延迟/吞吐/失败回归对比，并附加正确性对比；
+  - 任一方无 timing（如 `golden`）时 `timing_comparable=false`，跳过性能回归，`comparison_mode=correctness_only`，结果由 token 级匹配决定；
+  - `correctness` 返回 `{comparable, matched, total, mismatches:[{id, first_diff, baseline_len, candidate_len}], missing_in_baseline, missing_in_candidate}`；
+  - legacy vs legacy 比较时以 `mode=legacy` 放宽不同阶段目录之间的 mode 兼容检查；同模型跨来源（`bench_store` vs legacy continuous/bench-hf）以 `mode=comparable` 允许性能对比；
+  - 若双方既无共同 timing 又无可对齐的 token 输出（如 `bench_store` vs 纯 `golden`），返回 `comparison_mode=none` 并在 `incompatibilities` 说明原因、`passed=false`；
+  - 前端按同样的兼容规则过滤 candidate 下拉框，确保筛选后选出的 baseline/candidate 组合都可以成功完成对比；
+  - 响应新增 `timing_comparable`、`comparison_mode`、`capabilities`，以及 `dimension_diff`（`model/label/mode/source/artifact_kind` 各自的 `{baseline, candidate, same}`）。
+
+**前端扩展**
+
+- Runs：新增「来源 / 类型」列与徽标（`仅正确性` / `decode only` / `含推导`），筛选栏新增来源、类型（Mode 选项按数据动态生成）；
+- Detail：顶部适配提示条；`golden` 隐藏时延图表仅显示提示/Cases；`paged` 展示 decode 步耗时图；有 timing 的 legacy 展示分位/散点与「推导」标注；新增 Cases 表、Logits 文件卡（路径+大小）；无请求数据时不渲染空「请求明细」；
+- Compare：新增「正确性对比」卡片（匹配数、差异 case 表、缺失 case）；`timing_comparable=false` 时隐藏性能图/指标表并提示仅展示正确性；原有性能对比与配置差异保留。
+
+### 9.5 P4 测试
+
+| 测试文件 | 覆盖范围 |
+| --- | --- |
+| `tests/test_console_api.py` | `/api/health`、`/api/runs` 过滤（含 source/kind）与 limit、`/api/runs/{id}` 详情/404、`/api/compare` 阈值/不兼容/404/422、legacy JSON 列表/详情/正确性对比、空 `bench_dir` 只读、静态资源、HTML↔JS DOM id 一致性、`node --check` 语法、CLI 参数 |
+| `tests/test_console_adapters.py` | golden/paged/continuous/bench-hf 适配、指标推导与占位、`capabilities`、logits 只 stat、稳定 id、缓存、非法 JSON 忽略、`compare_cases`/`compare_artifacts` 各模式 |
+
+```bash
+# CPU：控制台测试（含 legacy 适配器 / 假数据 API / 前端语法与 DOM id 校验）
+pytest tests/test_console_adapters.py tests/test_console_api.py -q
+
+# GPU 主机或本地：生成示例 run -> 启动控制台预览
+python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
+    --append-log --log-stage 6 --log-note "P4 console demo"
+python -m console.server --host 127.0.0.1 --port 8000
+# 浏览器打开 http://127.0.0.1:8000/
+```
+
+## 10. 关键设计与易错点
 
 1. **客户端/服务端指标分离**：TTFT/ITL 以客户端流式时间为准（含网络与排队），服务端只提供队列、KV、batch 等内部状态。
 2. **token 计数精确**：P2 起服务端返回真实 `usage`（`prompt_tokens` / `completion_tokens`）；流式需 `stream_options.include_usage=true`，缺失时客户端回退按 content chunk 计数。
@@ -618,10 +782,10 @@ python -m tools.benchkit.compare --bench-dir out/bench --baseline latest --candi
 8. **控制台与 GPU 解耦**：控制台、SQLite、客户端测试均可在 mac 运行，不 import torch/CUDA。
 9. **保持旧入口可用**：`bench_serving.py` 等继续支持 `--append-log`，底层复用新 schema/store。
 
-## 10. 实施状态
+## 11. 实施状态
 
 - [x] P1 数据协议 + 落盘（`tools/benchkit/{schema,client,datasets,aggregate,store}.py`，`scripts/bench_serving.py --record`）
 - [x] P2 服务端观测面（`metrics/stats.py`、Scheduler 埋点与 `stats_snapshot`、`/stats` + `/metrics`、真实 usage、`sampler.py` + `--sample-interval`）
 - [x] P3 统一 runner + 负载矩阵（`profiles.py`、`server_ctl.py`、`runner.py`、`offline.py`、`compare.py`、steady-state、SQLite 迁移）
-- [ ] P4 Web 控制台 MVP
+- [x] P4 Web 控制台 MVP + Legacy JSON 只读适配（`console/server.py` + `console/catalog.py` + `tools/benchkit/adapters.py` + 原生 JS/SVG 单页）
 - [ ] P5 闭环收尾

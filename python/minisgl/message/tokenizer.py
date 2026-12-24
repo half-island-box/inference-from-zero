@@ -40,6 +40,7 @@ class DetokenizeMsg(BaseTokenizerMsg):
     skip_token: bool = False
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cached_tokens: int = 0
 
 
 @dataclass
@@ -54,3 +55,11 @@ class TokenizeMsg(BaseTokenizerMsg):
 @dataclass
 class AbortMsg(BaseTokenizerMsg):
     uid: int
+
+
+@dataclass
+class ProfileMsg(BaseTokenizerMsg):
+    """前端 -> tokenizer -> scheduler 的 profiler 控制消息。"""
+
+    action: str
+    trace_dir: str | None = None

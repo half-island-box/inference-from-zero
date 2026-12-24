@@ -16,14 +16,15 @@ from tools.benchkit.sampler import (
 
 
 def test_parse_nvidia_smi_csv() -> None:
-    parsed = parse_nvidia_smi_csv("12, 345, 24576, 120.5\n")
+    parsed = parse_nvidia_smi_csv("12, 345, 24576, 20000, 120.5\n")
     assert parsed == {
         "gpu_util_percent": 12.0,
         "gpu_mem_used_mb": 345.0,
         "gpu_mem_total_mb": 24576.0,
+        "gpu_mem_free_mb": 20000.0,
         "gpu_power_w": 120.5,
     }
-    partial = parse_nvidia_smi_csv("\n10, [N/A], 100, N/A\n")
+    partial = parse_nvidia_smi_csv("\n10, [N/A], 100, [N/A], N/A\n")
     assert partial == {"gpu_util_percent": 10.0, "gpu_mem_total_mb": 100.0}
     assert parse_nvidia_smi_csv("") == {}
 

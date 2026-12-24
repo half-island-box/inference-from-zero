@@ -45,6 +45,7 @@ def test_counters_and_snapshot() -> None:
     assert snap["prefill_steps_total"] == 1
     assert snap["decode_steps_total"] == 1
     assert snap["prefill_tokens_total"] == 16
+    assert snap["prefill_time_ms_total"] == 10.0
     assert snap["decode_tokens_total"] == 3
     assert snap["last_step_ms"] == 5.0
     assert snap["avg_step_ms"] == pytest.approx(7.5)

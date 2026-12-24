@@ -26,6 +26,7 @@ from minisgl.message import (
     BaseTokenizerMsg,
     BatchFrontendMsg,
     ExitMsg,
+    ProfileMsg,
     TokenizeMsg,
     UserReply,
 )
@@ -94,15 +95,25 @@ class ModelList(BaseModel):
     data: list[ModelCard] = Field(default_factory=list)
 
 
+class ProfileRequest(BaseModel):
+    trace_dir: str | None = None
+
+
 # ---------------------------------------------------------------------- 前端状态
+# 负责server到to kenizer的通信，维护用户请求的状态，
+# 处理来自tokenizer的回复，并提供流式输出给客户端。
 @dataclass
 class FrontendManager:
     config: ServerArgs
     send_tokenizer: ZmqAsyncPushQueue[Any] | None = None
     recv_tokenizer: ZmqAsyncPullQueue[BaseFrontendMsg] | None = None
     uid_counter: int = 0
-    ack_map: dict[int, list[UserReply]] = field(default_factory=dict)
-    event_map: dict[int, asyncio.Event] = field(default_factory=dict)
+    ack_map: dict[int, list[UserReply]] = field(
+        default_factory=dict
+    )  # uid -> list[UserReply] 按uid存放各自回复
+    event_map: dict[int, asyncio.Event] = field(
+        default_factory=dict
+    )  # uid -> asyncio.Event 通知等结果的协程
     listener: asyncio.Task | None = None
     stats_queue: ZmqAsyncSubQueue[Any] | None = None
     stats_listener: asyncio.Task | None = None
@@ -230,12 +241,14 @@ class FrontendManager:
         self, uid: int, *, include_usage: bool = False
     ) -> AsyncIterator[bytes]:
         first_chunk = True
-        prompt_tokens = completion_tokens = 0
+        prompt_tokens = completion_tokens = cached_tokens = 0
         async for ack in self.wait_for_ack(uid):
             if ack.prompt_tokens:
                 prompt_tokens = ack.prompt_tokens
             if ack.completion_tokens:
                 completion_tokens = ack.completion_tokens
+            if ack.cached_tokens:
+                cached_tokens = ack.cached_tokens
             delta: dict[str, str] = {}
             if first_chunk:
                 delta["role"] = "assistant"
@@ -265,7 +278,7 @@ class FrontendManager:
                 "object": "chat.completion.chunk",
                 "created": int(time.time()),
                 "choices": [],
-                "usage": _usage_dict(prompt_tokens, completion_tokens),
+                "usage": _usage_dict(prompt_tokens, completion_tokens, cached_tokens),
             }
             yield f"data: {json.dumps(usage_chunk, ensure_ascii=False)}\n\n".encode()
         yield b"data: [DONE]\n\n"
@@ -310,11 +323,14 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="inference-from-zero", version="0.1.0", lifespan=lifespan)
 
 
-def _usage_dict(prompt_tokens: int, completion_tokens: int) -> dict[str, int]:
+def _usage_dict(
+    prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0
+) -> dict[str, int]:
     return {
         "prompt_tokens": int(prompt_tokens),
         "completion_tokens": int(completion_tokens),
         "total_tokens": int(prompt_tokens) + int(completion_tokens),
+        "cached_prompt_tokens": int(cached_tokens),
     }
 
 
@@ -343,6 +359,41 @@ async def scheduler_stats() -> dict[str, Any]:
     return state.latest_stats
 
 
+@app.get("/api/engine")
+async def engine_info() -> dict[str, Any]:
+    state = get_global_state()
+    latest = state.latest_stats
+    if latest is None:
+        return {"available": False}
+    return {
+        "available": True,
+        "engine": latest.get("engine"),
+        "environment": latest.get("environment"),
+        "gpu_memory_total_bytes": latest.get("gpu_memory_total_bytes"),
+        "gpu_memory_free_bytes": latest.get("gpu_memory_free_bytes"),
+    }
+
+
+@app.post("/start_profile")
+async def start_profile(req: ProfileRequest | None = None) -> dict[str, Any]:
+    state = get_global_state()
+    trace_dir = req.trace_dir if req is not None else None
+    await state.send_one(ProfileMsg(action="start", trace_dir=trace_dir))
+    return {"status": "requested", "action": "start", "trace_dir": trace_dir}
+
+
+@app.post("/stop_profile")
+async def stop_profile() -> dict[str, Any]:
+    state = get_global_state()
+    await state.send_one(ProfileMsg(action="stop"))
+    latest = state.latest_stats or {}
+    return {
+        "status": "requested",
+        "action": "stop",
+        "trace_path": latest.get("profile_trace_path"),
+    }
+
+
 @app.get("/metrics")
 async def prometheus_metrics() -> Response:
     state = get_global_state()
@@ -355,7 +406,7 @@ async def prometheus_metrics() -> Response:
 @app.post("/generate")
 async def generate(req: GenerateRequest, request: Request) -> StreamingResponse:
     state = get_global_state()
-    uid = state.new_user()
+    uid = state.new_user()  # 请求分配uid
     await state.send_one(
         TokenizeMsg(
             uid=uid,
@@ -403,13 +454,15 @@ async def chat_completions(req: OpenAICompletionRequest, request: Request) -> ob
 
     content = ""
     finish_reason = "stop"
-    prompt_tokens = completion_tokens = 0
+    prompt_tokens = completion_tokens = cached_tokens = 0
     async for ack in state.wait_for_ack(uid):
         content += ack.incremental_output
         if ack.prompt_tokens:
             prompt_tokens = ack.prompt_tokens
         if ack.completion_tokens:
             completion_tokens = ack.completion_tokens
+        if ack.cached_tokens:
+            cached_tokens = ack.cached_tokens
         if ack.finished:
             finish_reason = "stop"
             break
@@ -425,7 +478,7 @@ async def chat_completions(req: OpenAICompletionRequest, request: Request) -> ob
                 "finish_reason": finish_reason,
             }
         ],
-        "usage": _usage_dict(prompt_tokens, completion_tokens),
+        "usage": _usage_dict(prompt_tokens, completion_tokens, cached_tokens),
     }
 
 

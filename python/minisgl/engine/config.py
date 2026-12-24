@@ -20,3 +20,5 @@ class EngineConfig:
     num_page_override: int | None = None
     attention_backend: str = "torch"
     seed: int = 0
+    cuda_graph_max_bs: int | None = 0
+    cuda_graph_bs: tuple[int, ...] | None = None

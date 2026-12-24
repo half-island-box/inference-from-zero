@@ -15,6 +15,29 @@ def _pid_suffix() -> str:
     return f".pid={os.getpid()}"
 
 
+def _parse_cuda_graph_max_bs(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid --cuda-graph-max-bs: {text!r}") from exc
+    if value < 0:
+        raise argparse.ArgumentTypeError("--cuda-graph-max-bs must be >= 0")
+    return value
+
+
+def _parse_cuda_graph_bs(text: str) -> tuple[int, ...]:
+    parts = [part.strip() for part in text.split(",") if part.strip()]
+    if not parts:
+        raise argparse.ArgumentTypeError("--cuda-graph-bs must not be empty")
+    try:
+        values = [int(part) for part in parts]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid --cuda-graph-bs: {text!r}") from exc
+    if any(value < 1 for value in values):
+        raise argparse.ArgumentTypeError("--cuda-graph-bs values must be >= 1")
+    return tuple(sorted(set(values)))
+
+
 @dataclass(frozen=True)
 class ServerArgs:
     model_path: str = ""
@@ -30,6 +53,9 @@ class ServerArgs:
     attention_backend: str = "torch"
     max_extend_tokens: int = 8192
     cache_type: str = "naive"
+    sched_policy: str = "prefill_first"
+    cuda_graph_max_bs: int | None = 0
+    cuda_graph_bs: tuple[int, ...] | None = None
 
     server_host: str = "127.0.0.1"
     server_port: int = 1919
@@ -40,6 +66,12 @@ class ServerArgs:
     stats_interval: float = 0.2
 
     _unique_suffix: str = field(default_factory=_pid_suffix)
+
+    def __post_init__(self) -> None:
+        if self.cuda_graph_max_bs is not None and self.cuda_graph_max_bs < 0:
+            raise ValueError("cuda_graph_max_bs must be >= 0")
+        if self.cuda_graph_bs is not None and any(size < 1 for size in self.cuda_graph_bs):
+            raise ValueError("cuda_graph_bs values must be >= 1")
 
     # ---------------------------------------------------------------- ZMQ 地址
     @property
@@ -128,6 +160,23 @@ def parse_args(argv: list[str] | None = None, run_shell: bool = False) -> tuple[
         default=8192,
     )
     parser.add_argument("--cache-type", choices=("naive", "radix"), default="naive")
+    parser.add_argument(
+        "--sched-policy",
+        choices=("prefill_first", "decode_first", "interleave"),
+        default="prefill_first",
+    )
+    parser.add_argument(
+        "--cuda-graph-max-bs",
+        type=_parse_cuda_graph_max_bs,
+        default=0,
+        help="CUDA Graph 最大捕获 batch size；0 关闭，显式指定时按 [1,2,4]+8 步长分桶",
+    )
+    parser.add_argument(
+        "--cuda-graph-bs",
+        type=_parse_cuda_graph_bs,
+        default=None,
+        help="显式指定 CUDA Graph 捕获 batch size 列表（逗号分隔，优先于 --cuda-graph-max-bs）",
+    )
     parser.add_argument("--host", dest="server_host", default="127.0.0.1")
     parser.add_argument("--port", dest="server_port", type=int, default=1919)
     parser.add_argument("--num-tokenizer", type=int, default=0)
@@ -156,6 +205,9 @@ def parse_args(argv: list[str] | None = None, run_shell: bool = False) -> tuple[
         attention_backend=parsed.attention_backend,
         max_extend_tokens=parsed.max_extend_tokens,
         cache_type=parsed.cache_type,
+        sched_policy=parsed.sched_policy,
+        cuda_graph_max_bs=parsed.cuda_graph_max_bs,
+        cuda_graph_bs=parsed.cuda_graph_bs,
         server_host=parsed.server_host,
         server_port=parsed.server_port,
         num_tokenizer=parsed.num_tokenizer,

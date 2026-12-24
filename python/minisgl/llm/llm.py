@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 import torch
@@ -55,6 +55,8 @@ class LLM:
         sched_policy: str = "prefill_first",
         result_sink: Callable[[list[tuple[int, int, bool, bool]]], None] | None = None,
         retain_states: bool = True,
+        cuda_graph_max_bs: int | None = 0,
+        cuda_graph_bs: Sequence[int] | None = None,
     ) -> None:
         self.device = torch.device(device)
         self.dtype = dtype
@@ -73,6 +75,7 @@ class LLM:
                 raise ValueError("model_config is required when model is provided")
 
         assert model_config is not None
+        explicit_num_pages = num_pages
         if num_pages is None:
             if self.device.type == "cuda":
                 free_bytes = _free_memory_bytes(self.device)
@@ -98,6 +101,8 @@ class LLM:
             device=self.device,
             dtype=dtype,
             attn_backend=attention_backend,
+            cuda_graph_max_bs=cuda_graph_max_bs,
+            cuda_graph_bs=cuda_graph_bs,
         )
         self.scheduler = Scheduler(
             self.engine,
@@ -108,6 +113,9 @@ class LLM:
             sched_policy=sched_policy,
             result_sink=result_sink,
             retain_states=retain_states,
+            model_id=model_path or "unknown",
+            memory_ratio=memory_ratio,
+            num_pages_override=explicit_num_pages,
         )
         self.model_path = path
 

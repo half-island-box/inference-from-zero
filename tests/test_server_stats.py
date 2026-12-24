@@ -34,7 +34,9 @@ def test_usage_dict() -> None:
         "prompt_tokens": 3,
         "completion_tokens": 2,
         "total_tokens": 5,
+        "cached_prompt_tokens": 0,
     }
+    assert api_server._usage_dict(3, 2, 1)["cached_prompt_tokens"] == 1
 
 
 def test_stats_and_metrics_routes() -> None:
@@ -42,6 +44,7 @@ def test_stats_and_metrics_routes() -> None:
     api_server._GLOBAL_STATE = state
     try:
         assert asyncio.run(api_server.scheduler_stats()) == {"available": False}
+        assert asyncio.run(api_server.engine_info()) == {"available": False}
         metrics = asyncio.run(api_server.prometheus_metrics())
         assert metrics.body.decode() == "# no scheduler stats available\n"
 
@@ -52,11 +55,19 @@ def test_stats_and_metrics_routes() -> None:
                 "kv_total_pages": 10,
                 "kv_free_pages": 8,
                 "kv_used_pages": 2,
+                "engine": {"model": {"id": "m"}},
+                "environment": {"gpu_model": "GPU"},
+                "gpu_memory_total_bytes": 1024,
             }
         )
         stats = asyncio.run(api_server.scheduler_stats())
         assert stats["available"] is True
         assert stats["num_running_reqs"] == 2
+
+        engine = asyncio.run(api_server.engine_info())
+        assert engine["available"] is True
+        assert engine["engine"] == {"model": {"id": "m"}}
+        assert engine["environment"] == {"gpu_model": "GPU"}
 
         metrics = asyncio.run(api_server.prometheus_metrics())
         text = metrics.body.decode()
@@ -134,6 +145,7 @@ def test_stream_chat_usage_chunk() -> None:
                     finished=True,
                     prompt_tokens=3,
                     completion_tokens=2,
+                    cached_tokens=2,
                 )
             )
             events = _parse_sse([chunk async for chunk in generator])
@@ -153,6 +165,7 @@ def test_stream_chat_usage_chunk() -> None:
                 "prompt_tokens": 3,
                 "completion_tokens": 2,
                 "total_tokens": 5,
+                "cached_prompt_tokens": 2,
             }
 
             # 未请求 include_usage 时不额外发送 usage 帧
@@ -211,6 +224,7 @@ def test_non_stream_chat_returns_real_usage() -> None:
                     finished=True,
                     prompt_tokens=4,
                     completion_tokens=2,
+                    cached_tokens=1,
                 )
             )
             result = await asyncio.wait_for(task, timeout=2.0)
@@ -219,6 +233,7 @@ def test_non_stream_chat_returns_real_usage() -> None:
                 "prompt_tokens": 4,
                 "completion_tokens": 2,
                 "total_tokens": 6,
+                "cached_prompt_tokens": 1,
             }
         finally:
             api_server._GLOBAL_STATE = None
@@ -246,7 +261,7 @@ def test_scheduler_io_usage_follows_finished_reply() -> None:
         f"ipc://{detok_path}", create=False, decoder=lambda data: BaseTokenizerMsg.decoder(data)
     )
     try:
-        io.record_usage(7, 5, 3)
+        io.record_usage(7, 5, 3, 2)
         io.send_result([(7, 10, False, False)])
         first = consumer.get()
         io.send_result([(7, 11, True, False)])
@@ -257,6 +272,7 @@ def test_scheduler_io_usage_follows_finished_reply() -> None:
         assert second.finished is True
         assert second.prompt_tokens == 5
         assert second.completion_tokens == 3
+        assert second.cached_tokens == 2
 
         # usage 已被取走，重复 finished 回复不会泄漏计数
         io.send_result([(7, 12, True, True)])

@@ -24,6 +24,8 @@ class OfflineConfig:
     cache_type: str = "radix"
     attention_backend: str = "torch"
     sched_policy: str = "prefill_first"
+    cuda_graph_max_bs: int = 0
+    cuda_graph_bs: list[int] | None = None
     num_requests: int = 8
     input_len: int = 128
     output_len: int = 32
@@ -31,6 +33,7 @@ class OfflineConfig:
     shared_prefix: int = 0
     seed: int = 0
     slo_ms: dict[str, float] | None = None
+    record_prefill_logits: bool = False
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -65,7 +68,10 @@ def build_llm(cfg: OfflineConfig) -> Any:
         cache_type=cfg.cache_type,
         attention_backend=cfg.attention_backend,
         sched_policy=cfg.sched_policy,
+        record_prefill_logits=cfg.record_prefill_logits,
         retain_states=True,
+        cuda_graph_max_bs=cfg.cuda_graph_max_bs,
+        cuda_graph_bs=cfg.cuda_graph_bs,
     )
 
 
@@ -156,6 +162,7 @@ def run_offline_requests(
                 input_tokens=len(state.input_ids),
                 finish_reason=state.stop_reason,
                 error=None if ok else f"stop_reason={state.stop_reason}",
+                cached_tokens=state.cached_tokens,
             )
         )
     wall_time_s = max((record.end_s for record in records), default=0.0)

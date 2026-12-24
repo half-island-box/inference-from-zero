@@ -34,7 +34,11 @@ class BaseAttnBackend(ABC):
     @abstractmethod
     def prepare_metadata(self, batch: Batch) -> None: ...
 
-    # CUDA Graph 相关接口留到阶段 8，阶段 2 的参考后端不实现
+    @property
+    def supports_cuda_graph(self) -> bool:
+        """是否实现了 CUDA Graph 捕获 / replay 所需的静态 metadata 接口。"""
+        return False
+
     def init_capture_graph(self, max_seq_len: int, bs_list: list[int]) -> None:
         raise NotImplementedError
 
@@ -74,6 +78,10 @@ class HybridBackend(BaseAttnBackend):
 
     def prepare_metadata(self, batch: Batch) -> None:
         return self._select(batch).prepare_metadata(batch)
+
+    @property
+    def supports_cuda_graph(self) -> bool:
+        return self.decode_backend.supports_cuda_graph
 
     def init_capture_graph(self, max_seq_len: int, bs_list: list[int]) -> None:
         self.decode_backend.init_capture_graph(max_seq_len, bs_list)

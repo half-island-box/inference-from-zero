@@ -87,3 +87,34 @@ def test_profile_validation_errors() -> None:
     )
     with pytest.raises(ValueError, match="must not be empty"):
         profile.cases()
+
+
+def test_workload_scenario_profiles() -> None:
+    interactive = load_profile("interactive")
+    case = interactive.cases()[0]
+    assert case["scenario"] == "interactive"
+    assert case["concurrency"] == 1
+    assert case["input_len"] == 1024
+    assert case["output_len"] == 256
+
+    long_context = load_profile("long_context")
+    assert [case["input_len"] for case in long_context.cases()] == [
+        8192,
+        16384,
+        32768,
+        65536,
+    ]
+
+    sweep = load_profile("concurrency_sweep")
+    cases = sweep.cases()
+    assert [case["concurrency"] for case in cases] == [1, 2, 4, 8, 16, 32, 64, 128]
+    # num_requests=auto 按并发 × requests_per_concurrency 计算
+    assert cases[0]["num_requests"] == 4
+    assert cases[-1]["num_requests"] == 256
+
+    prefix = load_profile("prefix_cache")
+    prefix_case = prefix.cases()[0]
+    assert prefix_case["scenario"] == "prefix_cache"
+    assert prefix_case["shared_prefix_len"] == 4096
+    assert prefix_case["cache_state"] == "mixed"
+    assert prefix_case["concurrency"] == 1

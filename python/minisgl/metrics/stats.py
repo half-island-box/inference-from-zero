@@ -43,6 +43,12 @@ _PROM_METRICS: tuple[tuple[str, str, str, str], ...] = (
         "prefill_tokens_total",
     ),
     (
+        "minisgl_prefill_time_ms_total",
+        "counter",
+        "Total prefill step time in ms",
+        "prefill_time_ms_total",
+    ),
+    (
         "minisgl_decode_tokens_total",
         "counter",
         "Total tokens processed in decode steps",
@@ -102,6 +108,7 @@ class SchedulerStats:
     prefill_steps: int = 0
     decode_steps: int = 0
     prefill_tokens_total: int = 0
+    prefill_time_ms_total: float = 0.0
     decode_tokens_total: int = 0
     step_time_ms_sum: float = 0.0
     step_time_ms_max: float = 0.0
@@ -131,6 +138,7 @@ class SchedulerStats:
         if phase == "prefill":
             self.prefill_steps += 1
             self.prefill_tokens_total += num_tokens
+            self.prefill_time_ms_total += elapsed_ms
             self.last_prefill_tokens = num_tokens
             self.last_decode_tokens = 0
         else:
@@ -181,6 +189,7 @@ class SchedulerStats:
             "prefill_steps_total": self.prefill_steps,
             "decode_steps_total": self.decode_steps,
             "prefill_tokens_total": self.prefill_tokens_total,
+            "prefill_time_ms_total": self.prefill_time_ms_total,
             "decode_tokens_total": self.decode_tokens_total,
             "last_step_ms": self.last_step_ms,
             "avg_step_ms": avg_step_ms,

@@ -148,12 +148,18 @@ class FlashAttentionBackend(BaseAttnBackend):
             page_table=page_table.to(torch.int32),
         )
 
+    @property
+    def supports_cuda_graph(self) -> bool:
+        return True
+
     def init_capture_graph(self, max_seq_len: int, bs_list: list[int]) -> None:
         assert self.capture is None, "Capture already initialized."
         max_bs = max(bs_list)
+        # 页数向上取整，避免 max_seq_len 不是 page_size 整数倍时少一页
+        max_pages = (max_seq_len + self.page_size - 1) // self.page_size
         capture = cast(
             FACaptureData,
-            FACaptureData.create(max_bs, max_seq_len // self.page_size, self.kvcache.device),
+            FACaptureData.create(max_bs, max_pages, self.kvcache.device),
         )
         self.max_graph_bs = max_bs
         self.capture = capture

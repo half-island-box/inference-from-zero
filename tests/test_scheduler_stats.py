@@ -57,8 +57,10 @@ def test_lifecycle_stats_usage_and_snapshot() -> None:
     model, config = _tiny_model()
     llm = _make_llm(model, config)
     scheduler = llm.scheduler
-    usages: list[tuple[int, int, int]] = []
-    scheduler.usage_sink = lambda uid, prompt, completion: usages.append((uid, prompt, completion))
+    usages: list[tuple[int, int, int, int]] = []
+    scheduler.usage_sink = lambda uid, prompt, completion, cached: usages.append(
+        (uid, prompt, completion, cached)
+    )
 
     initial = scheduler.stats_snapshot()
     assert initial["available"] is True
@@ -76,6 +78,21 @@ def test_lifecycle_stats_usage_and_snapshot() -> None:
     assert initial["max_seq_len"] == 256
     assert initial["gpu_memory_allocated_bytes"] is None
     assert initial["gpu_memory_reserved_bytes"] is None
+    assert initial["prefill_time_ms_total"] == 0.0
+    assert initial["token_capacity"] == 512 * 4
+    assert initial["attention_backend"] == "torch"
+    assert initial["engine"]["model"]["quantization"]["method"] == "none"
+    assert initial["engine"]["attention"]["backend"] == "torch"
+    assert initial["engine"]["kv_cache"]["management"] == "radix"
+    assert initial["engine"]["kv_cache"]["prefix_cache_type"] == "radix"
+    assert initial["engine"]["kv_cache"]["token_capacity"] == 2048
+    assert initial["engine"]["kv_cache"]["memory_ratio"] == 0.9
+    assert initial["engine"]["scheduler"]["policy"] == "prefill_first"
+    assert initial["engine"]["scheduler"]["mode"] == "continuous_batching"
+    assert initial["engine"]["parallelism"]["type"] == "single"
+    assert initial["engine"]["cuda_graph"]["enabled"] is False
+    assert initial["environment"]["gpu_count"] == 0
+    assert initial["environment"]["torch_version"]
 
     prompt = [1, 2, 3, 4, 5]
     uid = scheduler.add_request(prompt, SamplingParams(max_tokens=3))
@@ -96,6 +113,7 @@ def test_lifecycle_stats_usage_and_snapshot() -> None:
     assert mid["last_decode_tokens"] == 0
     assert mid["last_batch_size"] == 1
     assert mid["last_step_ms"] > 0
+    assert mid["prefill_time_ms_total"] > 0
     assert mid["kv_used_pages"] > 0
     assert mid["prompt_tokens_total"] == len(prompt)
     assert mid["cache_hit_tokens_total"] == 0
@@ -114,7 +132,7 @@ def test_lifecycle_stats_usage_and_snapshot() -> None:
     assert final["avg_step_ms"] <= final["max_step_ms"]
     assert final["kv_free_pages"] + final["kv_cache_pages"] == final["kv_total_pages"]
     assert final["kv_used_pages"] == final["kv_cache_pages"]
-    assert usages == [(uid, len(prompt), 3)]
+    assert usages == [(uid, len(prompt), 3, 0)]
     scheduler.check_integrity()
 
 
@@ -122,8 +140,10 @@ def test_abort_counter_and_no_usage_for_aborted() -> None:
     model, config = _tiny_model()
     llm = _make_llm(model, config)
     scheduler = llm.scheduler
-    usages: list[tuple[int, int, int]] = []
-    scheduler.usage_sink = lambda uid, prompt, completion: usages.append((uid, prompt, completion))
+    usages: list[tuple[int, int, int, int]] = []
+    scheduler.usage_sink = lambda uid, prompt, completion, cached: usages.append(
+        (uid, prompt, completion, cached)
+    )
 
     uid = scheduler.add_request([1, 2, 3, 4], SamplingParams(max_tokens=20))
     scheduler.step()
@@ -152,8 +172,14 @@ def test_prefix_cache_hit_rate_with_radix() -> None:
     assert after_first["prefix_cache_hit_rate"] == 0.0
     assert after_first["kv_cache_pages"] > 0
 
+    usages: list[tuple[int, int, int, int]] = []
+    scheduler.usage_sink = lambda uid, prompt, completion, cached: usages.append(
+        (uid, prompt, completion, cached)
+    )
     llm.generate([prompt], [SamplingParams(max_tokens=1)])
     after_second = scheduler.stats_snapshot()
+    assert usages and usages[-1][3] > 0
+    assert scheduler.states[usages[-1][0]].cached_tokens == usages[-1][3]
     assert after_second["prompt_tokens_total"] == 2 * len(prompt)
     assert after_second["cache_hit_tokens_total"] > 0
     assert after_second["prefix_cache_hit_rate"] == pytest.approx(
