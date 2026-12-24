@@ -280,6 +280,10 @@ class FlashInferBackend(BaseAttnBackend):
             wrapper=self.decode_wrappers if batch.is_decode else self.prefill_wrapper,
         )
 
+    @property
+    def supports_cuda_graph(self) -> bool:
+        return True
+
     def init_capture_graph(self, max_seq_len: int, bs_list: list[int]) -> None:
         assert self.capture is None, "Capture already initialized."
         max_bs = max(bs_list)

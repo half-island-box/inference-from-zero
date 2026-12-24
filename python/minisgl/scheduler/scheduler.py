@@ -273,6 +273,8 @@ class Scheduler:
             return False
 
         self.last_phase = batch.phase
+        # 先按 CUDA Graph 桶补齐 dummy 请求，再只为真实请求分配页
+        self.engine.graph_runner.pad_batch(batch)
         # 写回位置在 forward 前确定：采样出的 token 供下一次 decode 读取
         write_positions = [req.device_len for req in batch.reqs]
         step_tokens = sum(req.extend_len for req in batch.reqs) if batch.is_prefill else batch.size
@@ -432,6 +434,7 @@ class Scheduler:
             except Exception:
                 mem_allocated = mem_reserved = None
         attn_info = describe_attention_backend(self.engine.attn_backend)
+        cuda_graph_info = self.engine.cuda_graph_info()
         kv_pool_bytes = int(self.engine.num_pages) * int(self.engine.per_page_bytes())
         token_capacity = int(self.engine.num_pages) * page_size
         dtype_name = str(self.engine.dtype).replace("torch.", "")
@@ -475,11 +478,7 @@ class Scheduler:
                 "pp_size": 1,
                 "world_size": 1,
             },
-            "cuda_graph": {
-                "enabled": False,
-                "captured_batch_sizes": [],
-                "max_capture_batch_size": None,
-            },
+            "cuda_graph": cuda_graph_info,
         }
         environment_info = {
             "gpu_model": gpu_name,

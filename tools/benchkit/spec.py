@@ -38,6 +38,42 @@ def _non_negative(name: str, value: int | float | None) -> None:
         raise ValueError(f"{name} must be >= 0, got {value}")
 
 
+def _parse_size_list(value: Any) -> list[int]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        parts = [part.strip() for part in value.split(",") if part.strip()]
+    elif isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        parts = list(value)
+    else:
+        parts = [value]
+    return [int(part) for part in parts]
+
+
+def _cuda_graph_config(cfg: Mapping[str, Any]) -> dict[str, Any]:
+    """从平铺 CLI 字段或嵌套 cuda_graph spec 解析 CUDA Graph 配置。"""
+    has_flat = "cuda_graph_max_bs" in cfg or "cuda_graph_bs" in cfg
+    if has_flat:
+        bs_value = cfg.get("cuda_graph_bs")
+        sizes = sorted(set(_parse_size_list(bs_value))) if bs_value is not None else []
+        if sizes:
+            return {
+                "enabled": True,
+                "captured_batch_sizes": sizes,
+                "max_capture_batch_size": max(sizes),
+            }
+        max_bs = cfg.get("cuda_graph_max_bs")
+        if isinstance(max_bs, int) and max_bs > 0:
+            return {
+                "enabled": True,
+                "captured_batch_sizes": [],
+                "max_capture_batch_size": max_bs,
+            }
+        return {"enabled": False, "captured_batch_sizes": [], "max_capture_batch_size": None}
+    nested = cfg.get("cuda_graph")
+    return dict(nested) if isinstance(nested, Mapping) else {}
+
+
 @dataclass
 class WorkloadSpec:
     scenario: str = "custom"
@@ -449,7 +485,7 @@ def build_engine_spec_dict(
     parallel_cfg = cfg.get("parallelism") or {}
     quant_cfg = cfg.get("model_quantization") or {}
     kv_quant_cfg = cfg.get("kv_cache_quantization") or cfg.get("kv_quantization") or {}
-    cuda_cfg = cfg.get("cuda_graph") or {}
+    cuda_cfg = _cuda_graph_config(cfg)
 
     fallback = EngineSpec(
         model=ModelSpec(
@@ -509,7 +545,7 @@ def build_engine_spec_dict(
 
 
 def ensure_supported_engine_features(engine: Mapping[str, Any]) -> None:
-    """当前引擎仅支持的部分：单卡、无量化、无 CUDA Graph、无 PD 分离。"""
+    """当前引擎支持的部分：单卡（CUDA Graph 需显式开启）、无量化、无 PD 分离。"""
     spec = EngineSpec.from_dict(engine)
     spec.validate()
     if spec.model.quantization.method not in ("none", "unknown"):
@@ -525,8 +561,6 @@ def ensure_supported_engine_features(engine: Mapping[str, Any]) -> None:
         or max(spec.parallelism.tp_size, spec.parallelism.dp_size, spec.parallelism.pp_size) > 1
     ):
         raise ValueError(f"parallelism {spec.parallelism.type!r} is not implemented yet")
-    if spec.cuda_graph.enabled:
-        raise ValueError("cuda graph is not implemented yet")
     if spec.scheduler.mode == "pd_disaggregated" or bool(
         spec.scheduler.pd_separation.get("enabled")
     ):

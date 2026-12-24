@@ -100,14 +100,20 @@ class ProfileRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------- 前端状态
+# 负责server到to kenizer的通信，维护用户请求的状态，
+# 处理来自tokenizer的回复，并提供流式输出给客户端。
 @dataclass
 class FrontendManager:
     config: ServerArgs
     send_tokenizer: ZmqAsyncPushQueue[Any] | None = None
     recv_tokenizer: ZmqAsyncPullQueue[BaseFrontendMsg] | None = None
     uid_counter: int = 0
-    ack_map: dict[int, list[UserReply]] = field(default_factory=dict)
-    event_map: dict[int, asyncio.Event] = field(default_factory=dict)
+    ack_map: dict[int, list[UserReply]] = field(
+        default_factory=dict
+    )  # uid -> list[UserReply] 按uid存放各自回复
+    event_map: dict[int, asyncio.Event] = field(
+        default_factory=dict
+    )  # uid -> asyncio.Event 通知等结果的协程
     listener: asyncio.Task | None = None
     stats_queue: ZmqAsyncSubQueue[Any] | None = None
     stats_listener: asyncio.Task | None = None
@@ -400,7 +406,7 @@ async def prometheus_metrics() -> Response:
 @app.post("/generate")
 async def generate(req: GenerateRequest, request: Request) -> StreamingResponse:
     state = get_global_state()
-    uid = state.new_user()
+    uid = state.new_user()  # 请求分配uid
     await state.send_one(
         TokenizeMsg(
             uid=uid,

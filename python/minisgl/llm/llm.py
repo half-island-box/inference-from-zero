@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 import torch
@@ -55,6 +55,8 @@ class LLM:
         sched_policy: str = "prefill_first",
         result_sink: Callable[[list[tuple[int, int, bool, bool]]], None] | None = None,
         retain_states: bool = True,
+        cuda_graph_max_bs: int | None = 0,
+        cuda_graph_bs: Sequence[int] | None = None,
     ) -> None:
         self.device = torch.device(device)
         self.dtype = dtype
@@ -99,6 +101,8 @@ class LLM:
             device=self.device,
             dtype=dtype,
             attn_backend=attention_backend,
+            cuda_graph_max_bs=cuda_graph_max_bs,
+            cuda_graph_bs=cuda_graph_bs,
         )
         self.scheduler = Scheduler(
             self.engine,

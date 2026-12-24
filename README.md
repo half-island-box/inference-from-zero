@@ -15,6 +15,8 @@
 | 4 分块预填充 | 代码与 CPU 测试完成，待在 GPU 上验收 | `scheduler/prefill.py` + `--max-prefill-length` + `--sched-policy` |
 | 5 前缀缓存 | 代码与 CPU 测试完成，待在 GPU 上验收 | `kvcache/radix_cache.py` + `--cache-type radix` |
 | 6 服务化 | 代码与 CPU 测试完成，待在 GPU 上验收 | `message/` + `tokenizer/` + `server/` + `scheduler/io.py` + `python -m minisgl` |
+| 7 高性能注意力后端 | 代码与 CPU 测试完成，待在 GPU 上验收 | `attention/fi.py` + `attention/fa.py` + `HybridBackend` + `--attn` |
+| 8 CUDA Graph | 代码与 CPU 测试完成，待在 GPU 上验收 | `engine/graph.py` + dummy 请求/页 + `--cuda-graph-max-bs` / `--cuda-graph-bs` |
 | Bench 闭环 P1 | 数据协议 + 结构化落盘 + 异步客户端（CPU 测试完成） | `tools/benchkit/` + `scripts/bench_serving.py --record` |
 | Bench 闭环 P2 | 服务端 `/stats` + `/metrics`、真实 usage、压测采样（CPU 测试完成） | `python/minisgl/metrics/` + `tools/benchkit/sampler.py` |
 | Bench 闭环 P3 | 统一 runner / profile 矩阵 / 基线与回归 / 离线适配 / 稳态吞吐（CPU 测试完成） | `tools/benchkit/{profiles,server_ctl,runner,compare,offline}.py` |
@@ -308,7 +310,7 @@ python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
 - `attention/utils.py`：`BaseCaptureData`，为阶段 8 CUDA Graph 预留静态 buffer；
 - `env.py`：`MINISGL_FLASHINFER_USE_TENSOR_CORES` 覆盖 tensor core 策略（默认 GQA≥4 时启用）。
 
-FlashInfer 支持 `page_size = 1/16/32/64/128`，其它页大小会显式报错。FlashAttention（`fa.py`）与 TensorRT-LLM 后端尚未接入。
+FlashInfer 支持 `page_size = 1/16/32/64/128`，其它页大小会显式报错。FlashAttention（`fa.py`，基于 `sgl_kernel.flash_attn`，`--attn fa`）已接入，可单独使用或与 FI 混合；TensorRT-LLM 后端尚未接入。
 
 ```bash
 # CPU：注册表 / auto 回退 / HybridBackend 分派 / capture buffer
@@ -318,13 +320,43 @@ pytest tests/test_attention_registry.py -q
 uv pip install -e ".[flashinfer]" --torch-backend=cu128
 pytest tests/test_flashinfer_backend.py -m gpu -q
 
-# GPU：生成与压测（--attn torch|fi|auto|prefill,decode）
+# GPU：生成与压测（--attn torch|fi|fa|auto|prefill,decode）
 python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --page-size 128 \
     --attn fi --bench-num-requests 32 --bench-input-len 512 \
     --bench-output-len 32 --append-log --log-stage 7
 python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 128 \
     --attn auto --cache-type radix --max-running-requests 50 --port 1919
 ```
+
+## 阶段 8：CUDA Graph
+
+阶段 8 为 decode 捕获静态计算图，通过 replay 消除逐 kernel 的 CPU launch 开销：
+
+- `engine/graph.py`：`GraphRunner` / `GraphCaptureBuffer`，按 `[1, 2, 4] + range(8, max_bs+1, 8)` 分桶（或 `--cuda-graph-bs` 显式指定），capture 时 warmup、共享 memory pool，replay 前把真实 batch 拷入静态 buffer；
+- `engine/engine.py`：dummy 请求（`table_idx=max_running_req`，page_table 最后一行指向 dummy page）、初始化 `GraphRunner`、`forward_batch` 走 graph replay、`cuda_graph_info()` 供观测；
+- `attention/{fi,fa}.py`：实现 `init_capture_graph` / `prepare_for_capture` / `prepare_for_replay` 与 `supports_cuda_graph`；`torch` 参考后端不捕获，开启 graph 时明确报错；
+- `scheduler/scheduler.py` / `scheduler/batch.py`：decode 组 batch 先 `pad_batch` 填充 dummy 请求，再只为真实请求分配页；metadata / 输出处理仍只针对真实请求；
+- `server/args.py` / `scripts/generate_continuous.py` / `tools/benchkit`：`--cuda-graph-max-bs`（默认 `0` 关闭，保持阶段 7 行为）与 `--cuda-graph-bs`（逗号分隔，优先于 max-bs）；`/stats`、`/api/engine` 与 schema v2 `engine.cuda_graph` 记录实际捕获桶。
+
+```bash
+# CPU：分桶 / 静态缓冲 / pad / replay / 调度接线 / 参数与 bench 接线
+pytest tests/test_cuda_graph.py -q
+
+# GPU：CUDA Graph on/off 在 bs 1..8 逐 token 一致（fi / fa）
+CUDA_VISIBLE_DEVICES=1 pytest tests/test_cuda_graph_gpu.py -m gpu -q
+
+# GPU：生成 / 压测（需要 --attn fi 或 fa；KV 池显式限页）
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    --page-size 16 --num-pages 512 --attn fi --cuda-graph-max-bs 32 \
+    --bench-num-requests 32 --bench-input-len 512 --bench-output-len 32 \
+    --append-log --log-stage 8
+python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 16 \
+    --num-pages 512 --attn fi --cuda-graph-max-bs 32 --cache-type radix \
+    --max-running-requests 50 --port 1919
+curl -s http://127.0.0.1:1919/api/engine   # 查看 engine.cuda_graph
+```
+
+完整 GPU 验证 / A/B / 剖析命令与架构图见 [reproduction-roadmap.zh-CN.md](reproduction-roadmap.zh-CN.md) 阶段 8。
 
 ## Bench 闭环（P1–P4）
 

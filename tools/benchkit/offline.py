@@ -24,6 +24,8 @@ class OfflineConfig:
     cache_type: str = "radix"
     attention_backend: str = "torch"
     sched_policy: str = "prefill_first"
+    cuda_graph_max_bs: int = 0
+    cuda_graph_bs: list[int] | None = None
     num_requests: int = 8
     input_len: int = 128
     output_len: int = 32
@@ -68,6 +70,8 @@ def build_llm(cfg: OfflineConfig) -> Any:
         sched_policy=cfg.sched_policy,
         record_prefill_logits=cfg.record_prefill_logits,
         retain_states=True,
+        cuda_graph_max_bs=cfg.cuda_graph_max_bs,
+        cuda_graph_bs=cfg.cuda_graph_bs,
     )
 
 

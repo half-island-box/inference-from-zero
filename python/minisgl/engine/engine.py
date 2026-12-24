@@ -6,15 +6,19 @@ Engine 只负责一次 batch forward；请求生命周期、页分配和调度�
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 
 from minisgl.attention import BaseAttnBackend, create_attention_backend
-from minisgl.core import Batch, Context, set_global_ctx
+from minisgl.core import Batch, Context, Req, SamplingParams, set_global_ctx
 from minisgl.kvcache import create_kvcache_pool
+from minisgl.kvcache.naive_cache import NaiveCacheHandle
 from minisgl.models import BaseLLMModel, ModelConfig
 
+from .graph import GraphRunner, get_free_memory
 from .sample import BatchSamplingArgs, Sampler
 
 
@@ -44,6 +48,8 @@ class Engine:
         dtype: torch.dtype = torch.float32,
         attn_backend: BaseAttnBackend | str | None = None,
         sampler: Sampler | None = None,
+        cuda_graph_max_bs: int | None = 0,
+        cuda_graph_bs: Sequence[int] | None = None,
     ) -> None:
         self.device = torch.device(device)
         # 对齐当前 CUDA 设备：torch.cuda.Event / current_stream 默认跟随 current device，
@@ -91,16 +97,58 @@ class Engine:
         self.attn_backend = self.ctx.attn_backend
         self.sampler = sampler or Sampler(self.device, model_config.vocab_size)
 
+        # dummy 请求使用页表最后一行（指向 dummy page），供 CUDA Graph 填充 batch
+        self.dummy_req = Req(
+            input_ids=torch.zeros(1, dtype=torch.long),
+            table_idx=max_running_req,
+            cached_len=0,
+            output_len=1,
+            uid=-1,
+            sampling_params=SamplingParams(max_tokens=1, ignore_eos=True),
+            cache_handle=NaiveCacheHandle(),
+        )
+        free_memory = get_free_memory(self.device) if self.device.type == "cuda" else 0
+        self.graph_runner = GraphRunner(
+            stream=None,
+            device=self.device,
+            model=self.model,
+            attn_backend=self.attn_backend,
+            cuda_graph_bs=cuda_graph_bs,
+            cuda_graph_max_bs=cuda_graph_max_bs,
+            free_memory=free_memory,
+            max_seq_len=aligned_max_seq_len,
+            vocab_size=model_config.vocab_size,
+            dummy_req=self.dummy_req,
+        )
+
+    def cuda_graph_info(self) -> dict[str, Any]:
+        runner = self.graph_runner
+        if runner.max_graph_bs == 0:
+            return {
+                "enabled": False,
+                "captured_batch_sizes": [],
+                "max_capture_batch_size": None,
+            }
+        return {
+            "enabled": True,
+            "captured_batch_sizes": sorted(runner.graph_map),
+            "max_capture_batch_size": runner.max_graph_bs,
+        }
+
     def forward_logits(self, batch: Batch) -> torch.Tensor:
         """执行一次模型 forward，返回扁平 token 的 logits [T, vocab]。"""
         with self.ctx.forward_batch(batch):  # batch挂到全局context
             return self.model.forward()
 
     def forward_batch(self, batch: Batch, args: BatchSamplingArgs | None = None) -> ForwardOutput:
-        logits = self.forward_logits(batch)
-        metadata = batch.attn_metadata
-        assert metadata is not None, "attention metadata is not prepared"
-        last_logits = logits[metadata.get_last_indices(batch.size)]
+        with self.ctx.forward_batch(batch):
+            if self.graph_runner.can_use_cuda_graph(batch):
+                last_logits = self.graph_runner.replay(batch)
+            else:
+                logits = self.model.forward()
+                metadata = batch.attn_metadata
+                assert metadata is not None, "attention metadata is not prepared"
+                last_logits = logits[metadata.get_last_indices(batch.size)]
         # 与参考实现一致：forward 完成后推进请求状态机
         for req in batch.reqs:
             req.complete_one()
@@ -136,6 +184,9 @@ class Engine:
             * self.page_size
             * self.dtype.itemsize
         )
+
+    def destroy_cuda_graphs(self) -> None:
+        self.graph_runner.destroy_cuda_graphs()
 
     @classmethod
     def num_pages_for(

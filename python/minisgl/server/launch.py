@@ -41,6 +41,8 @@ def _run_scheduler(args: ServerArgs, ack_queue: mp.Queue) -> None:
                 attention_backend=args.attention_backend,
                 sched_policy=args.sched_policy,
                 retain_states=False,
+                cuda_graph_max_bs=args.cuda_graph_max_bs,
+                cuda_graph_bs=args.cuda_graph_bs,
             )
             io = SchedulerIO(
                 args.zmq_backend_addr,

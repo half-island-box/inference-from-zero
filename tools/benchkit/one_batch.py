@@ -43,6 +43,8 @@ class OneBatchConfig:
     cache_type: str = "naive"
     attention_backend: str = "torch"
     sched_policy: str = "prefill_first"
+    cuda_graph_max_bs: int = 0
+    cuda_graph_bs: list[int] | None = None
     memory_ratio: float = 0.9
     num_pages: int | None = None
     max_seq_len: int | None = None
@@ -65,6 +67,12 @@ class OneBatchConfig:
             raise ValueError("input_len and output_len must be >= 1")
         if self.warmup < 0 or self.repeats < 1:
             raise ValueError("warmup must be >= 0 and repeats >= 1")
+        if self.cuda_graph_max_bs < 0:
+            raise ValueError("cuda_graph_max_bs must be >= 0")
+        if self.cuda_graph_bs is not None and (
+            not self.cuda_graph_bs or any(size < 1 for size in self.cuda_graph_bs)
+        ):
+            raise ValueError("cuda_graph_bs must be a non-empty list of positive ints")
         if self.profile_step not in ("prefill", "decode"):
             raise ValueError("profile_step must be 'prefill' or 'decode'")
         if max(self.batch_sizes) > self.max_running_req:
@@ -301,6 +309,8 @@ def _engine_runtime(llm: Any, cfg: OneBatchConfig) -> dict[str, Any]:
         cache_type=cfg.cache_type,
         attention_backend=cfg.attention_backend,
         sched_policy=cfg.sched_policy,
+        cuda_graph_max_bs=cfg.cuda_graph_max_bs,
+        cuda_graph_bs=cfg.cuda_graph_bs,
     )
     return _offline_engine_runtime(offline_cfg, llm)
 
@@ -320,6 +330,16 @@ def _engine_config(cfg: OneBatchConfig) -> dict[str, Any]:
         "num_pages": cfg.num_pages,
         "max_seq_len": cfg.max_seq_len,
         "max_extend_tokens": cfg.max_extend_tokens,
+        **(
+            {
+                key: value
+                for key, value in (
+                    ("cuda_graph_max_bs", cfg.cuda_graph_max_bs),
+                    ("cuda_graph_bs", cfg.cuda_graph_bs),
+                )
+                if value not in (None, 0)
+            }
+        ),
     }
 
 
@@ -362,6 +382,8 @@ def run_one_batch(
             cache_type=cfg.cache_type,
             attention_backend=cfg.attention_backend,
             sched_policy=cfg.sched_policy,
+            cuda_graph_max_bs=cfg.cuda_graph_max_bs,
+            cuda_graph_bs=cfg.cuda_graph_bs,
         )
         llm = offline.build_llm(offline_cfg)
     stamp = utc_now().strftime("%Y%m%dT%H%M%SZ")
@@ -491,7 +513,8 @@ def run_one_batch(
                     f"- commit: `{commit}`",
                     f"- run_id: `{run_id}` experiment_id: `{experiment_id}` case_id: `{case_id}`",
                     f"- 配置: model={cfg.model} device={cfg.device} dtype={cfg.dtype} "
-                    f"attn={cfg.attention_backend} page_size={cfg.page_size} cache={cfg.cache_type}",
+                    f"attn={cfg.attention_backend} page_size={cfg.page_size} cache={cfg.cache_type} "
+                    f"cuda_graph_max_bs={cfg.cuda_graph_max_bs} cuda_graph_bs={cfg.cuda_graph_bs}",
                     f"- 形状: batch={batch_size} input_len={cfg.input_len} output_len={cfg.output_len} "
                     f"repeats={cfg.repeats} warmup={cfg.warmup}",
                     f"- 结果: prefill_ms={prefill['median']:.3f} p95={prefill['p95']:.3f} "
@@ -528,6 +551,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--sched-policy", "--scheduler-policy", dest="sched_policy", default="prefill_first"
     )
+    parser.add_argument("--cuda-graph-max-bs", type=_parse_graph_max_bs_arg, default=0)
+    parser.add_argument("--cuda-graph-bs", type=_parse_graph_bs_arg, default=None)
     parser.add_argument("--batch-sizes", default="1,4,16,32")
     parser.add_argument("--input-len", type=int, default=1024)
     parser.add_argument("--output-len", type=int, default=32)
@@ -552,6 +577,26 @@ def _parse_batch_sizes(text: str) -> list[int]:
     return values
 
 
+def _parse_graph_bs_arg(text: str) -> list[int]:
+    try:
+        values = sorted({int(part.strip()) for part in text.split(",") if part.strip()})
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid --cuda-graph-bs: {text!r}") from exc
+    if not values or any(value < 1 for value in values):
+        raise argparse.ArgumentTypeError("--cuda-graph-bs must be a positive int list")
+    return values
+
+
+def _parse_graph_max_bs_arg(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid --cuda-graph-max-bs: {text!r}") from exc
+    if value < 0:
+        raise argparse.ArgumentTypeError("--cuda-graph-max-bs must be >= 0")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
@@ -565,6 +610,8 @@ def main(argv: list[str] | None = None) -> int:
             cache_type=args.cache_type,
             attention_backend=args.attention_backend,
             sched_policy=args.sched_policy,
+            cuda_graph_max_bs=args.cuda_graph_max_bs,
+            cuda_graph_bs=args.cuda_graph_bs,
             memory_ratio=args.memory_ratio,
             num_pages=args.num_pages,
             max_seq_len=args.max_seq_len,

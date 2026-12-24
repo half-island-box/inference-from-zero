@@ -32,6 +32,8 @@ SERVER_ARG_FLAGS: dict[str, str] = {
     "cache_type": "--cache-type",
     "sched_policy": "--sched-policy",
     "scheduler_policy": "--sched-policy",
+    "cuda_graph_max_bs": "--cuda-graph-max-bs",
+    "cuda_graph_bs": "--cuda-graph-bs",
     "host": "--host",
     "port": "--port",
     "num_tokenizer": "--num-tokenizer",
@@ -58,8 +60,11 @@ def build_server_command(
             if value:
                 cmd.append(flag)
         elif isinstance(value, (list, tuple)):
-            for item in value:
-                cmd.extend([flag, str(item)])
+            if key == "cuda_graph_bs":
+                cmd.extend([flag, ",".join(str(item) for item in value)])
+            else:
+                for item in value:
+                    cmd.extend([flag, str(item)])
         else:
             cmd.extend([flag, str(value)])
     return cmd

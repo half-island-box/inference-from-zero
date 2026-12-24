@@ -64,6 +64,8 @@ _OFFLINE_ENGINE_KEYS = {
     "cache_type",
     "attention_backend",
     "sched_policy",
+    "cuda_graph_max_bs",
+    "cuda_graph_bs",
 }
 _ENGINE_SPEC_ONLY_KEYS = {
     "parallelism",
@@ -306,12 +308,33 @@ def _wait_profile_trace(base_url: str, *, timeout_s: float = 3.0) -> str | None:
         time.sleep(0.1)
 
 
+def _cuda_graph_cli_flags(engine_config: dict[str, Any]) -> dict[str, Any]:
+    """把嵌套 cuda_graph spec 映射为服务端 CLI 字段（显式平铺字段优先）。"""
+    cuda_spec = engine_config.get("cuda_graph")
+    if not isinstance(cuda_spec, dict):
+        return {}
+    flags: dict[str, Any] = {}
+    if "cuda_graph_bs" not in engine_config and "cuda_graph_max_bs" not in engine_config:
+        if not cuda_spec.get("enabled"):
+            return {}
+        captured = cuda_spec.get("captured_batch_sizes")
+        max_bs = cuda_spec.get("max_capture_batch_size")
+        if captured:
+            flags["cuda_graph_bs"] = list(captured)
+        elif isinstance(max_bs, int) and max_bs > 0:
+            flags["cuda_graph_max_bs"] = max_bs
+    return flags
+
+
 def _server_cli_config(engine_config: dict[str, Any]) -> dict[str, Any]:
     allowed = set(SERVER_ARG_FLAGS) | _ENGINE_SPEC_ONLY_KEYS
     unknown = set(engine_config) - allowed
     if unknown:
         raise ValueError(f"unknown engine config keys for serving: {sorted(unknown)}")
-    return {key: value for key, value in engine_config.items() if key in SERVER_ARG_FLAGS}
+    cli = {key: value for key, value in engine_config.items() if key in SERVER_ARG_FLAGS}
+    for key, value in _cuda_graph_cli_flags(engine_config).items():
+        cli.setdefault(key, value)
+    return cli
 
 
 def execute_serving_run(
@@ -445,8 +468,12 @@ def build_offline_config(
     params: dict[str, Any],
 ) -> offline.OfflineConfig:
     merged = dict(engine_config)
+    for key, value in _cuda_graph_cli_flags(engine_config).items():
+        merged.setdefault(key, value)
     for spec_key in _ENGINE_SPEC_ONLY_KEYS:
         merged.pop(spec_key, None)
+    if "cuda_graph_bs" in merged:
+        merged["cuda_graph_bs"] = _normalize_graph_bs_value(merged["cuda_graph_bs"])
     if "attn" in merged and "attention_backend" not in merged:
         merged["attention_backend"] = merged.pop("attn")
     if "max_running_requests" in merged and "max_running_req" not in merged:
@@ -493,6 +520,19 @@ def _offline_engine_runtime(cfg: offline.OfflineConfig, llm: Any) -> dict[str, A
         if prefill_manager is not None
         else cfg.max_extend_tokens
     )
+    engine = getattr(llm, "engine", None)
+    cuda_graph_info: dict[str, Any] | None = None
+    if engine is not None and hasattr(engine, "cuda_graph_info"):
+        try:
+            cuda_graph_info = engine.cuda_graph_info()
+        except Exception:
+            cuda_graph_info = None
+    if cuda_graph_info is None:
+        cuda_graph_info = {
+            "enabled": False,
+            "captured_batch_sizes": [],
+            "max_capture_batch_size": None,
+        }
     return {
         "model": {
             "id": cfg.model,
@@ -530,11 +570,7 @@ def _offline_engine_runtime(cfg: offline.OfflineConfig, llm: Any) -> dict[str, A
             "pp_size": 1,
             "world_size": 1,
         },
-        "cuda_graph": {
-            "enabled": False,
-            "captured_batch_sizes": [],
-            "max_capture_batch_size": None,
-        },
+        "cuda_graph": cuda_graph_info,
     }
 
 
@@ -1074,6 +1110,8 @@ def run_profile(
             num_pages=engine_cfg.get("num_pages"),
             max_seq_len=engine_cfg.get("max_seq_len", engine_cfg.get("max_seq_len_override")),
             max_extend_tokens=int(engine_cfg.get("max_extend_tokens", 8192)),
+            cuda_graph_max_bs=int(engine_cfg.get("cuda_graph_max_bs", 0) or 0),
+            cuda_graph_bs=_normalize_graph_bs_value(engine_cfg.get("cuda_graph_bs")),
             batch_sizes=[int(size) for size in batch_sizes],
             input_len=int(workload_cfg.get("input_len", 1024)),
             output_len=int(workload_cfg.get("output_len", 32)),
@@ -1426,6 +1464,34 @@ def _parse_int_or_list(text: str) -> int | list[int]:
     return values[0] if len(values) == 1 else values
 
 
+def _parse_graph_max_bs_arg(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid --cuda-graph-max-bs: {text!r}") from exc
+    if value < 0:
+        raise argparse.ArgumentTypeError("--cuda-graph-max-bs must be >= 0")
+    return value
+
+
+def _parse_graph_bs_arg(text: str) -> list[int]:
+    try:
+        values = sorted({int(part.strip()) for part in text.split(",") if part.strip()})
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"invalid --cuda-graph-bs: {text!r}") from exc
+    if not values or any(value < 1 for value in values):
+        raise argparse.ArgumentTypeError("--cuda-graph-bs must be a positive int list")
+    return values
+
+
+def _normalize_graph_bs_value(value: Any) -> list[int] | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return _parse_graph_bs_arg(value)
+    return _parse_graph_bs_arg(",".join(str(item) for item in value))
+
+
 def _apply_cli_overrides(profile: Profile, args: argparse.Namespace, mode: str) -> None:
     if mode != profile.mode:
         profile.mode = mode
@@ -1500,6 +1566,12 @@ def _apply_cli_overrides(profile: Profile, args: argparse.Namespace, mode: str) 
         target["num_pages"] = args.num_pages
     if args.sched_policy is not None:
         target["sched_policy"] = args.sched_policy
+    if getattr(args, "cuda_graph_max_bs", None) is not None:
+        target["cuda_graph_max_bs"] = args.cuda_graph_max_bs
+        target.pop("cuda_graph", None)
+    if getattr(args, "cuda_graph_bs", None) is not None:
+        target["cuda_graph_bs"] = args.cuda_graph_bs
+        target.pop("cuda_graph", None)
     if args.max_seq_len is not None:
         target["max_seq_len"] = args.max_seq_len
     if args.memory_ratio is not None:
@@ -1577,6 +1649,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         dest="sched_policy",
         choices=SCHEDULER_POLICIES[:-1],
         default=None,
+    )
+    parser.add_argument("--cuda-graph-max-bs", type=_parse_graph_max_bs_arg, default=None)
+    parser.add_argument(
+        "--cuda-graph-bs",
+        type=_parse_graph_bs_arg,
+        default=None,
+        help="逗号分隔的捕获 batch size 列表",
     )
     parser.add_argument("--model-quantization", choices=MODEL_QUANT_METHODS, default=None)
     parser.add_argument("--kv-quantization", choices=KV_QUANT_METHODS, default=None)

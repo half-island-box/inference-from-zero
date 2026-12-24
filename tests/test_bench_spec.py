@@ -194,15 +194,41 @@ def test_build_engine_spec_from_config_and_runtime() -> None:
     assert merged["kv_cache"]["token_capacity"] == 23200
     assert merged["kv_cache"]["memory_ratio"] == 0.9
 
+    # 阶段 8：平铺 CLI 字段 / 嵌套 spec 都能写入 engine.cuda_graph
+    by_max = build_engine_spec_dict({"model": "m", "cuda_graph_max_bs": 16})
+    assert by_max["cuda_graph"] == {
+        "enabled": True,
+        "captured_batch_sizes": [],
+        "max_capture_batch_size": 16,
+    }
+    by_list = build_engine_spec_dict({"model": "m", "cuda_graph_bs": [4, 1, 2, 2]})
+    assert by_list["cuda_graph"] == {
+        "enabled": True,
+        "captured_batch_sizes": [1, 2, 4],
+        "max_capture_batch_size": 4,
+    }
+    disabled = build_engine_spec_dict({"model": "m", "cuda_graph_max_bs": 0})
+    assert disabled["cuda_graph"]["enabled"] is False
+
 
 def test_ensure_supported_engine_features() -> None:
     base = build_engine_spec_dict({"model": "m"})
     ensure_supported_engine_features(base)
+    # 阶段 8：CUDA Graph 已支持（显式开启）
+    ensure_supported_engine_features(
+        {
+            **base,
+            "cuda_graph": {
+                "enabled": True,
+                "captured_batch_sizes": [1, 2, 4],
+                "max_capture_batch_size": 4,
+            },
+        }
+    )
     for override in (
         {"model": {"quantization": {"method": "gptq"}}},
         {"kv_cache": {"quantization": {"method": "turboquant"}}},
         {"parallelism": {"type": "tp", "tp_size": 2}},
-        {"cuda_graph": {"enabled": True, "max_capture_batch_size": 8}},
         {
             "scheduler": {
                 "mode": "pd_disaggregated",
