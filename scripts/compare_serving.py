@@ -1,3 +1,5 @@
+"""阶段 6：服务端与离线 LLM.generate 输出一致性对比。"""
+
 import argparse
 import datetime
 import sys
