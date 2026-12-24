@@ -358,6 +358,27 @@
 
 - 结论 / 下一步: 阶段 6 服务端一致性
 
+### 2026-12-20 — 服务化压测 （阶段 6）
+
+- commit: `2b23301 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- 配置: url=http://127.0.0.1:1919 reqs=20 concurrency=20 input≈256 output=32 stream=True
+- 结果: ok=20 failed=0 TTFT p50=2831.1ms p99=2832.1ms ITL p50=125.4ms p99=304.4ms 吞吐=91.5 tok/s makespan=6.99s
+- run_id: `20261220T122550Z-2b23301-serving-c20-in256-out32`
+
+- 结论 / 下一步: P2 server stats
+
+### 2026-12-20 — Bench Runner smoke （阶段 6）
+
+- commit: `e5d9ea7 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261220T133911Z-e5d9ea7-smoke-c2-in64-out8-n4-sp0-seed0`
+- 配置: mode=serving profile=smoke reqs=4 concurrency=2 input=64 output=8 warmup=1 slo={'ttft': 500.0, 'tpot': 50.0, 'e2el': 2000.0}
+- 结果: ok=4 failed=0 TTFT p50=276.7ms p99=320.2ms ITL p50=37.9ms p99=90.1ms TPOT p50=43.5ms E2EL p50=624.3ms 吞吐=33.1 tok/s steady=n/a tok/s peak_mem=21.13 GB
+- goodput: slo_attainment=1.000 good_requests=4
+
+- 结论 / 下一步: P3 smoke
+
 ## 阶段 7：高性能注意力后端
 
 ### 2026-12-04 — 连续批处理生成 （阶段 7）
