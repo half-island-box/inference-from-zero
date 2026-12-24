@@ -315,6 +315,21 @@ table.data-table td.run-id {
   font-size: 12px;
 }
 
+table.data-table td.run-id input.row-select {
+  margin: 0 8px 0 0;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+.runs-selection-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 4px 0;
+  font-size: 13px;
+}
+
 .tags {
   display: flex;
   flex-wrap: wrap;
