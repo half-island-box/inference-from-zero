@@ -1,0 +1,48 @@
+{
+  "experiment_id": "exp-stage8-on-b32",
+  "created_at": "2026-12-24T12:12:05Z",
+  "profile": "offline",
+  "description": "离线引擎基准（同一 RunRecord schema）",
+  "mode": "offline",
+  "label": "graph-on",
+  "tags": [
+    "offline",
+    "profile:offline"
+  ],
+  "git_commit": "5f4b9d3 (dirty)",
+  "model": "Qwen/Qwen3-0.6B",
+  "repeats": 3,
+  "engine_config": {
+    "model": "Qwen/Qwen3-0.6B",
+    "model_source": "modelscope",
+    "device": "cuda",
+    "dtype": "bfloat16",
+    "page_size": 16,
+    "cache_type": "radix",
+    "max_running_req": 32,
+    "max_extend_tokens": 2048,
+    "attention_backend": "fi",
+    "num_pages": 2048,
+    "cuda_graph_max_bs": 32
+  },
+  "workload": {
+    "scenario": "custom",
+    "num_requests": 32,
+    "input_len": 512,
+    "output_len": 32,
+    "warmup": 1,
+    "shared_prefix": 0,
+    "seed": 0
+  },
+  "case_ids": [
+    "c1-in512-out32-n32"
+  ],
+  "run_ids": [
+    "20261224T121205Z-5f4b9d3-graph-on-c1-in512-out32-n32-sp0-seed0-r0",
+    "20261224T121206Z-5f4b9d3-graph-on-c1-in512-out32-n32-sp0-seed0-r1",
+    "20261224T121207Z-5f4b9d3-graph-on-c1-in512-out32-n32-sp0-seed0-r2"
+  ],
+  "baseline_experiment_id": "exp-stage8-off-b32",
+  "baseline_selector": "exp-stage8-off-b32",
+  "notes": "阶段 8 离线 batch=32 graph on"
+}

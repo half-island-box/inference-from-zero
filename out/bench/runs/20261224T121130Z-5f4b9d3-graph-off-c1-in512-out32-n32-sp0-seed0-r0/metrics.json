@@ -1,0 +1,58 @@
+{
+  "ok": 32,
+  "failed": 0,
+  "total": 32,
+  "wall_time_s": 2.0406399853527546,
+  "ttft_ms": {
+    "p50": 372.9548715054989,
+    "p90": 583.8039480149746,
+    "p95": 583.8887318968773,
+    "p99": 584.0547848492861
+  },
+  "itl_ms": {
+    "p50": 45.22622562944889,
+    "p90": 50.15520937740803,
+    "p95": 53.679557517170906,
+    "p99": 438.32987174391747
+  },
+  "tpot_ms": {
+    "p50": 56.14546566240249,
+    "p90": 63.36078240025428,
+    "p95": 63.36078240025428,
+    "p99": 63.36078240025428
+  },
+  "e2el_ms": {
+    "p50": 2039.285423234105,
+    "p90": 2040.333066135645,
+    "p95": 2040.426442399621,
+    "p99": 2040.6399853527546
+  },
+  "input_tokens": 16384,
+  "output_tokens": 1024,
+  "output_throughput_tok_s": 501.8033594117713,
+  "total_throughput_tok_s": 8530.657110000111,
+  "request_throughput_rps": 15.681354981617853,
+  "goodput": null,
+  "peak_memory_gb": 5.385984420776367,
+  "steady_state_output_throughput_tok_s": 682.2097620384709,
+  "steady_state_duration_s": 1.4540982190519571,
+  "steady_state_tokens": 992.0,
+  "prompt_throughput_tok_s": 8028.8537505883405,
+  "prefill_throughput_tok_s": null,
+  "kv": {
+    "prefix_cache_hit_rate": 0.0302734375
+  },
+  "memory": {
+    "torch_peak_allocated_gb": 5.385984420776367
+  },
+  "prefix_cache": {
+    "cold_ttft_p50_ms": null,
+    "cold_ttft_p95_ms": null,
+    "warm_ttft_p50_ms": null,
+    "warm_ttft_p95_ms": null,
+    "ttft_speedup": null,
+    "hit_rate": 0.0302734375
+  },
+  "one_batch": {},
+  "extra": {}
+}

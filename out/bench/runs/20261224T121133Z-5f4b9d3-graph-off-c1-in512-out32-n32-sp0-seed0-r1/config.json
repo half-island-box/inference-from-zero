@@ -1,0 +1,154 @@
+{
+  "schema_version": 2,
+  "experiment_id": "exp-stage8-off-b32",
+  "case_id": "c1-in512-out32-n32",
+  "meta": {
+    "run_id": "20261224T121133Z-5f4b9d3-graph-off-c1-in512-out32-n32-sp0-seed0-r1",
+    "created_at": "2026-12-24T12:11:33Z",
+    "label": "graph-off",
+    "mode": "offline",
+    "model": "Qwen/Qwen3-0.6B",
+    "git_commit": "5f4b9d3 (dirty)",
+    "tags": [
+      "offline",
+      "profile:offline"
+    ],
+    "notes": "阶段 8 离线 batch=32 graph off",
+    "source": "bench_store",
+    "source_path": null
+  },
+  "config": {
+    "mode": "offline",
+    "profile": "offline",
+    "model": "Qwen/Qwen3-0.6B",
+    "device": "cuda",
+    "offline": {
+      "model": "Qwen/Qwen3-0.6B",
+      "model_source": "modelscope",
+      "device": "cuda",
+      "dtype": "bfloat16",
+      "page_size": 16,
+      "cache_type": "radix",
+      "max_running_req": 32,
+      "max_extend_tokens": 2048,
+      "attention_backend": "fi",
+      "num_pages": 2048,
+      "cuda_graph_max_bs": 0
+    },
+    "bench": {
+      "scenario": "custom",
+      "num_requests": 32,
+      "concurrency": 1,
+      "input_len": 512,
+      "output_len": 32,
+      "shared_prefix": 0,
+      "cache_state": "none",
+      "arrival_pattern": "closed_loop",
+      "warmup": 1,
+      "stream": true,
+      "seed": 0,
+      "sample_interval": 0.2,
+      "slo": null,
+      "exact_input": false,
+      "temperature": 0.0,
+      "timeout_s": 600.0
+    },
+    "num_requests": 32,
+    "input_len": 512,
+    "output_len": 32,
+    "warmup": 1,
+    "seed": 0,
+    "shared_prefix": 0,
+    "scenario": "custom",
+    "cache_state": "none",
+    "slo_ms": null,
+    "repeats": 3,
+    "repeat_index": 1
+  },
+  "workload": {
+    "scenario": "custom",
+    "num_requests": 32,
+    "concurrency": 1,
+    "input_len": 512,
+    "output_len": 32,
+    "shared_prefix_len": 0,
+    "cache_state": "none",
+    "arrival_pattern": "closed_loop",
+    "seed": 0,
+    "warmup": 1,
+    "sweep_axis": null,
+    "requests_per_concurrency": null,
+    "extra": {}
+  },
+  "engine": {
+    "model": {
+      "id": "Qwen/Qwen3-0.6B",
+      "dtype": "bfloat16",
+      "quantization": {
+        "method": "none",
+        "bits": null,
+        "group_size": null,
+        "extra": {}
+      }
+    },
+    "attention": {
+      "backend": "fi",
+      "prefill_backend": "fi",
+      "decode_backend": "fi",
+      "page_size": 16,
+      "extra": {
+        "flashinfer_use_tensor_cores": null
+      }
+    },
+    "kv_cache": {
+      "management": "radix",
+      "prefix_cache_type": "radix",
+      "page_size": 16,
+      "num_pages": 2048,
+      "token_capacity": 32768,
+      "num_pages_override": null,
+      "memory_ratio": 0.9,
+      "gpu_memory_utilization": 0.9,
+      "quantization": {
+        "method": "none",
+        "bits": null,
+        "extra": {}
+      },
+      "extra": {}
+    },
+    "scheduler": {
+      "mode": "continuous_batching",
+      "policy": "prefill_first",
+      "chunked_prefill": true,
+      "max_extend_tokens": 2048,
+      "max_running_req": 32,
+      "pd_separation": {
+        "enabled": false
+      }
+    },
+    "parallelism": {
+      "type": "single",
+      "tp_size": 1,
+      "dp_size": 1,
+      "pp_size": 1,
+      "world_size": 1
+    },
+    "cuda_graph": {
+      "enabled": false,
+      "captured_batch_sizes": [],
+      "max_capture_batch_size": null
+    }
+  },
+  "environment": {
+    "gpu_model": "unknown",
+    "gpu_count": 1,
+    "gpu_total_memory_gb": null,
+    "driver_version": "unknown",
+    "torch_version": "2.11.0+cu128",
+    "transformers_version": "4.57.3"
+  },
+  "correctness": null,
+  "repeat_index": 1,
+  "repeat_count": 3,
+  "variance_warnings": []
+}

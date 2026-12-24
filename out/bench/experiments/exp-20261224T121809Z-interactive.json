@@ -1,0 +1,53 @@
+{
+  "experiment_id": "exp-20261224T121809Z-interactive",
+  "created_at": "2026-12-24T12:23:45Z",
+  "profile": "interactive",
+  "description": "交互式场景：并发 1，prompt≈1K，output=256",
+  "mode": "serving",
+  "label": "interactive",
+  "tags": [
+    "interactive",
+    "profile:interactive"
+  ],
+  "git_commit": "5f4b9d3 (dirty)",
+  "model": "Qwen/Qwen3-0.6B",
+  "repeats": 1,
+  "engine_config": {
+    "model": "Qwen/Qwen3-0.6B",
+    "model_source": "modelscope",
+    "device": "cuda",
+    "dtype": "bfloat16",
+    "page_size": 16,
+    "cache_type": "radix",
+    "max_running_requests": 32,
+    "port": 1919,
+    "stats_interval": 0.2,
+    "attention_backend": "fi",
+    "num_pages": 512,
+    "cuda_graph_max_bs": 32
+  },
+  "workload": {
+    "scenario": "interactive",
+    "num_requests": 20,
+    "concurrency": 1,
+    "input_len": 1024,
+    "output_len": 256,
+    "warmup": 1,
+    "exact_input": true,
+    "slo": {
+      "ttft": 1000.0,
+      "tpot": 50.0,
+      "e2el": 20000.0
+    },
+    "sample_interval": 0.2
+  },
+  "case_ids": [
+    "c1-in1024-out256-n20"
+  ],
+  "run_ids": [
+    "20261224T122345Z-5f4b9d3-interactive-c1-in1024-out256-n20-sp0-seed0"
+  ],
+  "baseline_experiment_id": null,
+  "baseline_selector": null,
+  "notes": "阶段 8 profiler trace"
+}

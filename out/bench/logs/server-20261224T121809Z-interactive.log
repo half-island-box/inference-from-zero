@@ -1,0 +1,95 @@
+2026-12-24 20:18:17,021 | INFO    | modelscope_hub.download | Downloading 11 files from Qwen/Qwen3-0.6B@master
+Downloading:   0%|          | 0/11 [00:00<?, ?file/s]2026-12-24 20:18:18,322 | INFO    | modelscope_hub.download | Downloading 11 files from Qwen/Qwen3-0.6B@master
+Downloading:   0%|          | 0/11 [00:00<?, ?file/s]Downloading: 100%|██████████| 11/11 [00:04<00:00,  2.38file/s]Downloading: 100%|██████████| 11/11 [00:04<00:00,  2.37file/s]
+loading configuration file /home/ubuntu/data/models/Qwen--Qwen3-0.6B/snapshots/master/config.json
+Model config Qwen3Config {
+  "architectures": [
+    "Qwen3ForCausalLM"
+  ],
+  "attention_bias": false,
+  "attention_dropout": 0.0,
+  "bos_token_id": 151643,
+  "dtype": "bfloat16",
+  "eos_token_id": 151645,
+  "head_dim": 128,
+  "hidden_act": "silu",
+  "hidden_size": 1024,
+  "initializer_range": 0.02,
+  "intermediate_size": 3072,
+  "layer_types": [
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention",
+    "full_attention"
+  ],
+  "max_position_embeddings": 40960,
+  "max_window_layers": 28,
+  "model_type": "qwen3",
+  "num_attention_heads": 16,
+  "num_hidden_layers": 28,
+  "num_key_value_heads": 8,
+  "rms_norm_eps": 1e-06,
+  "rope_scaling": null,
+  "rope_theta": 1000000,
+  "sliding_window": null,
+  "tie_word_embeddings": true,
+  "transformers_version": "4.57.3",
+  "use_cache": true,
+  "use_sliding_window": false,
+  "vocab_size": 151936
+}
+
+Downloading: 100%|██████████| 11/11 [00:04<00:00,  2.35file/s]Downloading: 100%|██████████| 11/11 [00:04<00:00,  2.35file/s]
+2026-12-24 20:18:23,692 INFO minisgl.tokenizer.server [tokenizer_0]: Tokenizer worker ready (addr=ipc:///tmp/minisgl_1.pid=133942)
+2026-12-24 20:18:23,693 INFO minisgl.server.launch [initializer]: Tokenizer server 0 is ready
+I1224 20:18:24.221000 133980 .venv/lib/python3.12/site-packages/torch/_inductor/config.py:1114] compile_threads set to 16
+loading file vocab.json
+loading file merges.txt
+loading file tokenizer.json
+loading file added_tokens.json
+loading file special_tokens_map.json
+loading file tokenizer_config.json
+loading file chat_template.jinja
+Special tokens have been added in the vocabulary, make sure the associated word embeddings are fine-tuned or trained.
+2026-12-24 20:18:25,801 INFO minisgl.engine.graph: Capturing CUDA graphs: bs=[1, 2, 4, 8, 16, 24, 32], free memory before capture=18.14 GiB
+2026-12-24 20:18:27,076 INFO minisgl.engine.graph: CUDA graph capture done: captured=[1, 2, 4, 8, 16, 24, 32], free memory after capture=17.95 GiB
+2026-12-24 20:18:27,083 INFO minisgl.server.launch [initializer]: Scheduler is ready
+2026-12-24 20:18:27,084 INFO minisgl.server.api_server [frontend]: API server ready on http://127.0.0.1:1919 (ZMQ pid suffix .pid=133942)
+INFO:     Started server process [133942]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+ERROR:    [Errno 98] error while attempting to bind on address ('127.0.0.1', 1919): [errno 98] address already in use
+INFO:     Waiting for application shutdown.
+2026-12-24 20:18:27,113 INFO minisgl.tokenizer.server [tokenizer_0]: Tokenizer worker exiting
+INFO:     Application shutdown complete.
+2026-12-24 20:18:42,179 WARNING minisgl.server.launch [initializer]: terminating minisgl-scheduler
+2026-12-24 20:18:42,538 INFO minisgl.server.launch [initializer]: All worker processes stopped
+I1224 20:18:42.567000 133942 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3429] FakeTensor cache stats:
+I1224 20:18:42.568000 133942 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3430]   cache_hits: 0
+I1224 20:18:42.568000 133942 .venv/lib/python3.12/site-packages/torch/_subclasses/fake_tensor.py:3431]   cache_misses: 0
+/home/ubuntu/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/multiprocessing/resource_tracker.py:279: UserWarning: resource_tracker: There appear to be 1 leaked semaphore objects to clean up at shutdown
+  warnings.warn('resource_tracker: There appear to be %d '
