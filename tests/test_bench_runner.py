@@ -600,3 +600,39 @@ def test_runner_rejects_unimplemented_engine_features(tmp_path: Path) -> None:
         )
     assert rc == 1
     assert RunStore(bench_dir).list_runs() == []
+
+
+def test_runner_cuda_device_option_normalization_and_override() -> None:
+    args = runner.parse_args(["--profile", "smoke", "--cuda-device", "1"])
+    assert args.cuda_device == "cuda:1"
+    assert runner.parse_args(["--gpu", "cuda:2"]).cuda_device == "cuda:2"
+    assert runner.parse_args(["--cuda-device", "0"]).cuda_device == "cuda:0"
+    assert runner.parse_args(["--cuda-device", "cuda"]).cuda_device == "cuda"
+    with pytest.raises(SystemExit):
+        runner.parse_args(["--cuda-device", "bad-card"])
+
+    serving = load_profile("smoke")
+    serving_args = runner.parse_args(["--profile", "smoke", "--cuda-device", "1"])
+    runner._apply_cli_overrides(serving, serving_args, "serving")
+    assert serving.engine["device"] == "cuda:1"
+
+    offline = load_profile("smoke")
+    offline_args = runner.parse_args(["--profile", "smoke", "--mode", "offline", "--gpu", "1"])
+    runner._apply_cli_overrides(offline, offline_args, "offline")
+    assert offline.engine["device"] == "cuda:1"
+    offline_cfg = runner.build_offline_config(offline.engine, offline.cases()[0])
+    assert offline_cfg.device == "cuda:1"
+
+    # 兼容旧 --device cuda:N 写法
+    legacy = load_profile("smoke")
+    legacy_args = runner.parse_args(["--profile", "smoke", "--device", "cuda:2"])
+    runner._apply_cli_overrides(legacy, legacy_args, "serving")
+    assert legacy.engine["device"] == "cuda:2"
+
+    conflict = load_profile("smoke")
+    conflict_args = runner.parse_args(
+        ["--profile", "smoke", "--device", "cuda:0", "--cuda-device", "1"]
+    )
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        runner._apply_cli_overrides(conflict, conflict_args, "serving")
+    assert runner.main(["--profile", "smoke", "--device", "cuda:0", "--cuda-device", "1"]) == 1
