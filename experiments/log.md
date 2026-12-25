@@ -443,6 +443,431 @@
 
 （代码与 CPU 测试完成，待在 GPU 上执行验证并补充数据）
 
+### 2026-12-24 — 连续批处理生成 （阶段 8）
+
+- commit: caef6cb (dirty)
+- GPU / 驱动 / torch / transformers: NVIDIA GeForce RTX 3090 (cuda:1) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- 模型 / dtype: `Qwen/Qwen3-0.6B` / bfloat16（modelscope）
+- KV cache / 调度: page_size=16, num_pages=512, max_running_req=16, max_extend_tokens=8192, sched_policy=prefill_first, cache=naive, attn=fi, cuda_graph={'enabled': False, 'captured_batch_sizes': [], 'max_capture_batch_size': None}
+- warmup: 1 次（不计时）
+- 配置: max_tokens=32, ignore_eos=False, 20 条固定 prompt
+- 结果: wall = 3.01 s；TTFT 均值 = 398.64 ms；ITL 均值 = 50.12 ms；峰值显存 = 2.44 GB
+
+- 结论 / 下一步: 阶段 8 graph off 基线
+
+### 2026-12-24 — 连续批处理生成 （阶段 8）
+
+- commit: caef6cb (dirty)
+- GPU / 驱动 / torch / transformers: NVIDIA GeForce RTX 3090 (cuda:1) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- 模型 / dtype: `Qwen/Qwen3-0.6B` / bfloat16（modelscope）
+- KV cache / 调度: page_size=16, num_pages=512, max_running_req=16, max_extend_tokens=8192, sched_policy=prefill_first, cache=naive, attn=fi, cuda_graph={'enabled': True, 'captured_batch_sizes': [1, 2, 4, 8, 16, 24, 32], 'max_capture_batch_size': 32}
+- warmup: 1 次（不计时）
+- 配置: max_tokens=32, ignore_eos=False, 20 条固定 prompt
+- 结果: wall = 0.53 s；TTFT 均值 = 113.06 ms；ITL 均值 = 7.63 ms；峰值显存 = 2.47 GB
+
+- 结论 / 下一步: 阶段 8 graph on
+
+### 2026-12-24 — 服务端 / 离线一致性 （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda:1 (cuda:1) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- 配置: url=http://127.0.0.1:1919 model=Qwen/Qwen3-0.6B max_tokens=16
+- 结果: 16/20 文本完全一致，mismatch=['p00', 'p03', 'p07', 'p08']
+
+- 结论 / 下一步: 阶段 8 服务端一致性
+
+### 2026-12-24 — Bench Runner offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T120907Z-5f4b9d3-graph-off-c1-in1024-out256-n1-sp0-seed0-r0`
+- experiment_id: `exp-stage8-off-b1` case_id: `c1-in1024-out256-n1`
+- 配置: mode=offline scenario=custom profile=offline reqs=1 concurrency=1 input=1024 output=256 warmup=1 slo=None
+- 结果: ok=1 failed=0 TTFT p50=49.6ms p95=49.6ms p99=49.6ms ITL p50=33.0ms p99=42.2ms TPOT p50=33.6ms E2EL p50=8605.6ms 输出吞吐=29.7 tok/s prompt吞吐=119.0 tok/s steady=29.80 tok/s peak_mem=2.46 GB
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.984375}
+- repeats: 1/3
+
+- 结论 / 下一步: 阶段 8 离线 batch=1 graph off
+
+### 2026-12-24 — Bench Runner offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T120924Z-5f4b9d3-graph-off-c1-in1024-out256-n1-sp0-seed0-r1`
+- experiment_id: `exp-stage8-off-b1` case_id: `c1-in1024-out256-n1`
+- 配置: mode=offline scenario=custom profile=offline reqs=1 concurrency=1 input=1024 output=256 warmup=1 slo=None
+- 结果: ok=1 failed=0 TTFT p50=36.0ms p95=36.0ms p99=36.0ms ITL p50=33.2ms p99=35.2ms TPOT p50=33.3ms E2EL p50=8528.2ms 输出吞吐=30.0 tok/s prompt吞吐=120.1 tok/s steady=30.03 tok/s peak_mem=2.46 GB
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.984375}
+- repeats: 2/3
+
+- 结论 / 下一步: 阶段 8 离线 batch=1 graph off
+
+### 2026-12-24 — Bench Runner offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T120942Z-5f4b9d3-graph-off-c1-in1024-out256-n1-sp0-seed0-r2`
+- experiment_id: `exp-stage8-off-b1` case_id: `c1-in1024-out256-n1`
+- 配置: mode=offline scenario=custom profile=offline reqs=1 concurrency=1 input=1024 output=256 warmup=1 slo=None
+- 结果: ok=1 failed=0 TTFT p50=35.7ms p95=35.7ms p99=35.7ms ITL p50=33.0ms p99=34.9ms TPOT p50=33.1ms E2EL p50=8485.9ms 输出吞吐=30.2 tok/s prompt吞吐=120.7 tok/s steady=30.18 tok/s peak_mem=2.46 GB
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.984375}
+- repeats: 3/3
+
+- 结论 / 下一步: 阶段 8 离线 batch=1 graph off
+
+### 2026-12-24 — Bench Runner offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T121040Z-5f4b9d3-graph-on-c1-in1024-out256-n1-sp0-seed0-r0`
+- experiment_id: `exp-stage8-on-b1` case_id: `c1-in1024-out256-n1`
+- 配置: mode=offline scenario=custom profile=offline reqs=1 concurrency=1 input=1024 output=256 warmup=1 slo=None
+- 结果: ok=1 failed=0 TTFT p50=41.0ms p95=41.0ms p99=41.0ms ITL p50=5.1ms p99=5.6ms TPOT p50=5.1ms E2EL p50=1351.8ms 输出吞吐=189.4 tok/s prompt吞吐=757.5 tok/s steady=194.54 tok/s peak_mem=2.49 GB
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.984375}
+- repeats: 1/3
+
+- 结论 / 下一步: 阶段 8 离线 batch=1 graph on
+
+### 2026-12-24 — Bench Runner offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T121043Z-5f4b9d3-graph-on-c1-in1024-out256-n1-sp0-seed0-r1`
+- experiment_id: `exp-stage8-on-b1` case_id: `c1-in1024-out256-n1`
+- 配置: mode=offline scenario=custom profile=offline reqs=1 concurrency=1 input=1024 output=256 warmup=1 slo=None
+- 结果: ok=1 failed=0 TTFT p50=41.9ms p95=41.9ms p99=41.9ms ITL p50=5.1ms p99=5.3ms TPOT p50=5.1ms E2EL p50=1336.6ms 输出吞吐=191.5 tok/s prompt吞吐=766.1 tok/s steady=196.94 tok/s peak_mem=2.49 GB
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.984375}
+- repeats: 2/3
+
+- 结论 / 下一步: 阶段 8 离线 batch=1 graph on
+
+### 2026-12-24 — Bench Runner offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T121046Z-5f4b9d3-graph-on-c1-in1024-out256-n1-sp0-seed0-r2`
+- experiment_id: `exp-stage8-on-b1` case_id: `c1-in1024-out256-n1`
+- 配置: mode=offline scenario=custom profile=offline reqs=1 concurrency=1 input=1024 output=256 warmup=1 slo=None
+- 结果: ok=1 failed=0 TTFT p50=50.2ms p95=50.2ms p99=50.2ms ITL p50=5.1ms p99=5.5ms TPOT p50=5.1ms E2EL p50=1353.7ms 输出吞吐=189.1 tok/s prompt吞吐=756.5 tok/s steady=195.63 tok/s peak_mem=2.49 GB
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.984375}
+- repeats: 3/3
+
+- 结论 / 下一步: 阶段 8 离线 batch=1 graph on
+
+### 2026-12-24 — Experiment Compare offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- baseline_experiment_id: `exp-stage8-off-b1`
+- candidate_experiment_id: `exp-stage8-on-b1`
+- matched_cases: 1
+- status: FAIL
+  - c1-in1024-out256-n1: FAIL repeats=(3 vs 3)
+
+- 结论 / 下一步: 阶段 8 离线 batch=1 graph on
+
+### 2026-12-24 — Bench Runner offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T121130Z-5f4b9d3-graph-off-c1-in512-out32-n32-sp0-seed0-r0`
+- experiment_id: `exp-stage8-off-b32` case_id: `c1-in512-out32-n32`
+- 配置: mode=offline scenario=custom profile=offline reqs=32 concurrency=1 input=512 output=32 warmup=1 slo=None
+- 结果: ok=32 failed=0 TTFT p50=373.0ms p95=583.9ms p99=584.1ms ITL p50=45.2ms p99=438.3ms TPOT p50=56.1ms E2EL p50=2039.3ms 输出吞吐=501.8 tok/s prompt吞吐=8028.9 tok/s steady=682.21 tok/s peak_mem=5.39 GB
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.0302734375}
+- repeats: 1/3
+
+- 结论 / 下一步: 阶段 8 离线 batch=32 graph off
+
+### 2026-12-24 — Bench Runner offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T121133Z-5f4b9d3-graph-off-c1-in512-out32-n32-sp0-seed0-r1`
+- experiment_id: `exp-stage8-off-b32` case_id: `c1-in512-out32-n32`
+- 配置: mode=offline scenario=custom profile=offline reqs=32 concurrency=1 input=512 output=32 warmup=1 slo=None
+- 结果: ok=32 failed=0 TTFT p50=57.7ms p95=58.7ms p99=58.9ms ITL p50=43.8ms p99=52.5ms TPOT p50=44.2ms E2EL p50=1428.0ms 输出吞吐=716.5 tok/s prompt吞吐=11463.9 tok/s steady=723.94 tok/s peak_mem=5.39 GB
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.96875}
+- repeats: 2/3
+
+- 结论 / 下一步: 阶段 8 离线 batch=32 graph off
+
+### 2026-12-24 — Bench Runner offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T121136Z-5f4b9d3-graph-off-c1-in512-out32-n32-sp0-seed0-r2`
+- experiment_id: `exp-stage8-off-b32` case_id: `c1-in512-out32-n32`
+- 配置: mode=offline scenario=custom profile=offline reqs=32 concurrency=1 input=512 output=32 warmup=1 slo=None
+- 结果: ok=32 failed=0 TTFT p50=55.2ms p95=56.0ms p99=56.1ms ITL p50=43.2ms p99=52.9ms TPOT p50=43.6ms E2EL p50=1407.8ms 输出吞吐=726.9 tok/s prompt吞吐=11630.2 tok/s steady=733.38 tok/s peak_mem=5.39 GB
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.96875}
+- repeats: 3/3
+
+- 结论 / 下一步: 阶段 8 离线 batch=32 graph off
+
+### 2026-12-24 — Bench Runner offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T121205Z-5f4b9d3-graph-on-c1-in512-out32-n32-sp0-seed0-r0`
+- experiment_id: `exp-stage8-on-b32` case_id: `c1-in512-out32-n32`
+- 配置: mode=offline scenario=custom profile=offline reqs=32 concurrency=1 input=512 output=32 warmup=1 slo=None
+- 结果: ok=32 failed=0 TTFT p50=371.7ms p95=582.3ms p99=582.5ms ITL p50=11.6ms p99=374.2ms TPOT p50=20.9ms E2EL p50=946.2ms 输出吞吐=1081.0 tok/s prompt吞吐=17295.4 tok/s steady=2734.38 tok/s peak_mem=5.41 GB
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.0302734375}
+- repeats: 1/3
+
+- 结论 / 下一步: 阶段 8 离线 batch=32 graph on
+
+### 2026-12-24 — Bench Runner offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T121206Z-5f4b9d3-graph-on-c1-in512-out32-n32-sp0-seed0-r1`
+- experiment_id: `exp-stage8-on-b32` case_id: `c1-in512-out32-n32`
+- 配置: mode=offline scenario=custom profile=offline reqs=32 concurrency=1 input=512 output=32 warmup=1 slo=None
+- 结果: ok=32 failed=0 TTFT p50=61.0ms p95=61.9ms p99=62.0ms ITL p50=11.7ms p99=22.4ms TPOT p50=12.0ms E2EL p50=433.9ms 输出吞吐=2354.4 tok/s prompt吞吐=37670.6 tok/s steady=2660.27 tok/s peak_mem=5.41 GB
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.96875}
+- repeats: 2/3
+
+- 结论 / 下一步: 阶段 8 离线 batch=32 graph on
+
+### 2026-12-24 — Bench Runner offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T121207Z-5f4b9d3-graph-on-c1-in512-out32-n32-sp0-seed0-r2`
+- experiment_id: `exp-stage8-on-b32` case_id: `c1-in512-out32-n32`
+- 配置: mode=offline scenario=custom profile=offline reqs=32 concurrency=1 input=512 output=32 warmup=1 slo=None
+- 结果: ok=32 failed=0 TTFT p50=48.8ms p95=49.6ms p99=49.7ms ITL p50=11.5ms p99=18.9ms TPOT p50=11.9ms E2EL p50=416.2ms 输出吞吐=2454.7 tok/s prompt吞吐=39274.8 tok/s steady=2699.55 tok/s peak_mem=5.41 GB
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.96875}
+- repeats: 3/3
+
+- 结论 / 下一步: 阶段 8 离线 batch=32 graph on
+
+### 2026-12-24 — Experiment Compare offline （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- baseline_experiment_id: `exp-stage8-off-b32`
+- candidate_experiment_id: `exp-stage8-on-b32`
+- matched_cases: 1
+- status: PASS
+  - c1-in512-out32-n32: PASS repeats=(3 vs 3)
+
+- 结论 / 下一步: 阶段 8 离线 batch=32 graph on
+
+### 2026-12-24 — Bench Runner interactive （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T121547Z-5f4b9d3-graph-off-c1-in1024-out256-n20-sp0-seed0-r0`
+- experiment_id: `exp-stage8-srv-off` case_id: `c1-in1024-out256-n20`
+- 配置: mode=serving scenario=interactive profile=interactive reqs=20 concurrency=1 input=1024 output=256 warmup=1 slo={'ttft': 1000.0, 'tpot': 50.0, 'e2el': 20000.0}
+- 结果: ok=20 failed=0 TTFT p50=66.5ms p95=75.6ms p99=77.8ms ITL p50=32.9ms p99=41.6ms TPOT p50=33.5ms E2EL p50=8599.6ms 输出吞吐=29.7 tok/s prompt吞吐=118.9 tok/s steady=n/a tok/s peak_mem=2.55 GB
+- goodput: slo_attainment=1.000 good_requests=20
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.046875}
+- repeats: 1/3
+
+- 结论 / 下一步: 阶段 8 服务化 interactive graph off
+
+### 2026-12-24 — One Batch b1 （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- run_id: `20261224T121647Z-5f4b9d3-one-batch-b1-in1024-out32` experiment_id: `exp-stage8-ob-off` case_id: `b1-in1024-out32`
+- 配置: model=Qwen/Qwen3-0.6B device=cuda:1 dtype=bfloat16 attn=fi page_size=16 cache=naive cuda_graph_max_bs=0 cuda_graph_bs=None
+- 形状: batch=1 input_len=1024 output_len=32 repeats=3 warmup=1
+- 结果: prefill_ms=48.281 p95=48.632 prefill_tok_s=21209.4 decode_step_ms=39.192 p95=41.363 decode_tok_s=25.5
+
+- 结论 / 下一步: 阶段 8 one_batch graph off
+
+### 2026-12-24 — One Batch b2 （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- run_id: `20261224T121653Z-5f4b9d3-one-batch-b2-in1024-out32` experiment_id: `exp-stage8-ob-off` case_id: `b2-in1024-out32`
+- 配置: model=Qwen/Qwen3-0.6B device=cuda:1 dtype=bfloat16 attn=fi page_size=16 cache=naive cuda_graph_max_bs=0 cuda_graph_bs=None
+- 形状: batch=2 input_len=1024 output_len=32 repeats=3 warmup=1
+- 结果: prefill_ms=87.734 p95=104.796 prefill_tok_s=23343.3 decode_step_ms=40.337 p95=44.213 decode_tok_s=49.6
+
+- 结论 / 下一步: 阶段 8 one_batch graph off
+
+### 2026-12-24 — One Batch b4 （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- run_id: `20261224T121658Z-5f4b9d3-one-batch-b4-in1024-out32` experiment_id: `exp-stage8-ob-off` case_id: `b4-in1024-out32`
+- 配置: model=Qwen/Qwen3-0.6B device=cuda:1 dtype=bfloat16 attn=fi page_size=16 cache=naive cuda_graph_max_bs=0 cuda_graph_bs=None
+- 形状: batch=4 input_len=1024 output_len=32 repeats=3 warmup=1
+- 结果: prefill_ms=185.604 p95=189.681 prefill_tok_s=22068.5 decode_step_ms=35.337 p95=44.068 decode_tok_s=113.2
+
+- 结论 / 下一步: 阶段 8 one_batch graph off
+
+### 2026-12-24 — One Batch b8 （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- run_id: `20261224T121704Z-5f4b9d3-one-batch-b8-in1024-out32` experiment_id: `exp-stage8-ob-off` case_id: `b8-in1024-out32`
+- 配置: model=Qwen/Qwen3-0.6B device=cuda:1 dtype=bfloat16 attn=fi page_size=16 cache=naive cuda_graph_max_bs=0 cuda_graph_bs=None
+- 形状: batch=8 input_len=1024 output_len=32 repeats=3 warmup=1
+- 结果: prefill_ms=338.697 p95=355.721 prefill_tok_s=24186.8 decode_step_ms=35.742 p95=37.303 decode_tok_s=223.8
+
+- 结论 / 下一步: 阶段 8 one_batch graph off
+
+### 2026-12-24 — One Batch b16 （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- run_id: `20261224T121711Z-5f4b9d3-one-batch-b16-in1024-out32` experiment_id: `exp-stage8-ob-off` case_id: `b16-in1024-out32`
+- 配置: model=Qwen/Qwen3-0.6B device=cuda:1 dtype=bfloat16 attn=fi page_size=16 cache=naive cuda_graph_max_bs=0 cuda_graph_bs=None
+- 形状: batch=16 input_len=1024 output_len=32 repeats=3 warmup=1
+- 结果: prefill_ms=662.910 p95=687.143 prefill_tok_s=24715.3 decode_step_ms=36.675 p95=38.066 decode_tok_s=436.3
+
+- 结论 / 下一步: 阶段 8 one_batch graph off
+
+### 2026-12-24 — One Batch b32 （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- run_id: `20261224T121722Z-5f4b9d3-one-batch-b32-in1024-out32` experiment_id: `exp-stage8-ob-off` case_id: `b32-in1024-out32`
+- 配置: model=Qwen/Qwen3-0.6B device=cuda:1 dtype=bfloat16 attn=fi page_size=16 cache=naive cuda_graph_max_bs=0 cuda_graph_bs=None
+- 形状: batch=32 input_len=1024 output_len=32 repeats=3 warmup=1
+- 结果: prefill_ms=1355.996 p95=1360.168 prefill_tok_s=24165.3 decode_step_ms=38.470 p95=39.641 decode_tok_s=831.8
+
+- 结论 / 下一步: 阶段 8 one_batch graph off
+
+### 2026-12-24 — One Batch b1 （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- run_id: `20261224T121739Z-5f4b9d3-one-batch-b1-in1024-out32` experiment_id: `exp-stage8-ob-on` case_id: `b1-in1024-out32`
+- 配置: model=Qwen/Qwen3-0.6B device=cuda:1 dtype=bfloat16 attn=fi page_size=16 cache=naive cuda_graph_max_bs=32 cuda_graph_bs=None
+- 形状: batch=1 input_len=1024 output_len=32 repeats=3 warmup=1
+- 结果: prefill_ms=47.250 p95=49.622 prefill_tok_s=21671.8 decode_step_ms=5.221 p95=5.956 decode_tok_s=191.5
+
+- 结论 / 下一步: 阶段 8 one_batch graph on
+
+### 2026-12-24 — One Batch b2 （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- run_id: `20261224T121740Z-5f4b9d3-one-batch-b2-in1024-out32` experiment_id: `exp-stage8-ob-on` case_id: `b2-in1024-out32`
+- 配置: model=Qwen/Qwen3-0.6B device=cuda:1 dtype=bfloat16 attn=fi page_size=16 cache=naive cuda_graph_max_bs=32 cuda_graph_bs=None
+- 形状: batch=2 input_len=1024 output_len=32 repeats=3 warmup=1
+- 结果: prefill_ms=99.926 p95=105.053 prefill_tok_s=20495.2 decode_step_ms=5.849 p95=6.909 decode_tok_s=341.9
+
+- 结论 / 下一步: 阶段 8 one_batch graph on
+
+### 2026-12-24 — One Batch b4 （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- run_id: `20261224T121741Z-5f4b9d3-one-batch-b4-in1024-out32` experiment_id: `exp-stage8-ob-on` case_id: `b4-in1024-out32`
+- 配置: model=Qwen/Qwen3-0.6B device=cuda:1 dtype=bfloat16 attn=fi page_size=16 cache=naive cuda_graph_max_bs=32 cuda_graph_bs=None
+- 形状: batch=4 input_len=1024 output_len=32 repeats=3 warmup=1
+- 结果: prefill_ms=188.137 p95=189.824 prefill_tok_s=21771.3 decode_step_ms=6.516 p95=7.481 decode_tok_s=613.9
+
+- 结论 / 下一步: 阶段 8 one_batch graph on
+
+### 2026-12-24 — One Batch b8 （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- run_id: `20261224T121744Z-5f4b9d3-one-batch-b8-in1024-out32` experiment_id: `exp-stage8-ob-on` case_id: `b8-in1024-out32`
+- 配置: model=Qwen/Qwen3-0.6B device=cuda:1 dtype=bfloat16 attn=fi page_size=16 cache=naive cuda_graph_max_bs=32 cuda_graph_bs=None
+- 形状: batch=8 input_len=1024 output_len=32 repeats=3 warmup=1
+- 结果: prefill_ms=363.513 p95=366.036 prefill_tok_s=22535.6 decode_step_ms=7.621 p95=8.422 decode_tok_s=1049.8
+
+- 结论 / 下一步: 阶段 8 one_batch graph on
+
+### 2026-12-24 — One Batch b16 （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- run_id: `20261224T121748Z-5f4b9d3-one-batch-b16-in1024-out32` experiment_id: `exp-stage8-ob-on` case_id: `b16-in1024-out32`
+- 配置: model=Qwen/Qwen3-0.6B device=cuda:1 dtype=bfloat16 attn=fi page_size=16 cache=naive cuda_graph_max_bs=32 cuda_graph_bs=None
+- 形状: batch=16 input_len=1024 output_len=32 repeats=3 warmup=1
+- 结果: prefill_ms=690.503 p95=694.969 prefill_tok_s=23727.6 decode_step_ms=9.923 p95=10.661 decode_tok_s=1612.5
+
+- 结论 / 下一步: 阶段 8 one_batch graph on
+
+### 2026-12-24 — One Batch b32 （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- run_id: `20261224T121756Z-5f4b9d3-one-batch-b32-in1024-out32` experiment_id: `exp-stage8-ob-on` case_id: `b32-in1024-out32`
+- 配置: model=Qwen/Qwen3-0.6B device=cuda:1 dtype=bfloat16 attn=fi page_size=16 cache=naive cuda_graph_max_bs=32 cuda_graph_bs=None
+- 形状: batch=32 input_len=1024 output_len=32 repeats=3 warmup=1
+- 结果: prefill_ms=1346.733 p95=1355.950 prefill_tok_s=24331.5 decode_step_ms=15.385 p95=16.265 decode_tok_s=2080.0
+
+- 结论 / 下一步: 阶段 8 one_batch graph on
+
+### 2026-12-24 — Bench Runner interactive （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T121918Z-5f4b9d3-graph-off-c1-in1024-out256-n20-sp0-seed0-r1`
+- experiment_id: `exp-stage8-srv-off` case_id: `c1-in1024-out256-n20`
+- 配置: mode=serving scenario=interactive profile=interactive reqs=20 concurrency=1 input=1024 output=256 warmup=1 slo={'ttft': 1000.0, 'tpot': 50.0, 'e2el': 20000.0}
+- 结果: ok=20 failed=0 TTFT p50=64.5ms p95=122.3ms p99=129.0ms ITL p50=34.4ms p99=66.8ms TPOT p50=34.7ms E2EL p50=8910.0ms 输出吞吐=25.4 tok/s prompt吞吐=101.5 tok/s steady=n/a tok/s peak_mem=2.55 GB
+- goodput: slo_attainment=0.800 good_requests=16
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.06419836956521739}
+- repeats: 2/3
+
+- 结论 / 下一步: 阶段 8 服务化 interactive graph off
+
+### 2026-12-24 — Bench Runner interactive （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T122345Z-5f4b9d3-interactive-c1-in1024-out256-n20-sp0-seed0`
+- experiment_id: `exp-20261224T121809Z-interactive` case_id: `c1-in1024-out256-n20`
+- 配置: mode=serving scenario=interactive profile=interactive reqs=20 concurrency=1 input=1024 output=256 warmup=1 slo={'ttft': 1000.0, 'tpot': 50.0, 'e2el': 20000.0}
+- 结果: ok=20 failed=0 TTFT p50=123.5ms p95=130.1ms p99=143.7ms ITL p50=58.4ms p99=83.9ms TPOT p50=60.2ms E2EL p50=15491.4ms 输出吞吐=16.6 tok/s prompt吞吐=66.5 tok/s steady=n/a tok/s peak_mem=2.55 GB
+- goodput: slo_attainment=0.000 good_requests=0
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.08506944444444445}
+
+- 结论 / 下一步: 阶段 8 profiler trace
+
+### 2026-12-24 — Bench Runner interactive （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T123254Z-5f4b9d3-graph-on-c1-in1024-out256-n20-sp0-seed0-r0`
+- experiment_id: `exp-stage8-srv-on` case_id: `c1-in1024-out256-n20`
+- 配置: mode=serving scenario=interactive profile=interactive reqs=20 concurrency=1 input=1024 output=256 warmup=1 slo={'ttft': 1000.0, 'tpot': 50.0, 'e2el': 20000.0}
+- 结果: ok=20 failed=0 TTFT p50=68.7ms p95=75.9ms p99=79.8ms ITL p50=5.2ms p99=6.3ms TPOT p50=5.2ms E2EL p50=1391.7ms 输出吞吐=182.7 tok/s prompt吞吐=730.8 tok/s steady=n/a tok/s peak_mem=2.61 GB
+- goodput: slo_attainment=1.000 good_requests=20
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.046875}
+- repeats: 1/3
+
+- 结论 / 下一步: 阶段 8 服务化 interactive graph on
+
+### 2026-12-24 — Bench Runner interactive （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T123324Z-5f4b9d3-graph-on-c1-in1024-out256-n20-sp0-seed0-r1`
+- experiment_id: `exp-stage8-srv-on` case_id: `c1-in1024-out256-n20`
+- 配置: mode=serving scenario=interactive profile=interactive reqs=20 concurrency=1 input=1024 output=256 warmup=1 slo={'ttft': 1000.0, 'tpot': 50.0, 'e2el': 20000.0}
+- 结果: ok=20 failed=0 TTFT p50=61.7ms p95=69.5ms p99=70.4ms ITL p50=5.2ms p99=6.4ms TPOT p50=5.2ms E2EL p50=1388.5ms 输出吞吐=184.1 tok/s prompt吞吐=736.3 tok/s steady=n/a tok/s peak_mem=2.61 GB
+- goodput: slo_attainment=1.000 good_requests=20
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.046875}
+- repeats: 2/3
+
+- 结论 / 下一步: 阶段 8 服务化 interactive graph on
+
+### 2026-12-24 — Bench Runner interactive （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- 环境: cuda (cuda) / driver 570.153.02 / torch 2.11.0+cu128 / transformers 4.57.3
+- run_id: `20261224T123353Z-5f4b9d3-graph-on-c1-in1024-out256-n20-sp0-seed0-r2`
+- experiment_id: `exp-stage8-srv-on` case_id: `c1-in1024-out256-n20`
+- 配置: mode=serving scenario=interactive profile=interactive reqs=20 concurrency=1 input=1024 output=256 warmup=1 slo={'ttft': 1000.0, 'tpot': 50.0, 'e2el': 20000.0}
+- 结果: ok=20 failed=0 TTFT p50=58.7ms p95=61.9ms p99=71.7ms ITL p50=5.0ms p99=6.2ms TPOT p50=5.0ms E2EL p50=1335.0ms 输出吞吐=190.1 tok/s prompt吞吐=760.4 tok/s steady=n/a tok/s peak_mem=2.61 GB
+- goodput: slo_attainment=1.000 good_requests=20
+- prefix_cache: {'cold_ttft_p50_ms': None, 'cold_ttft_p95_ms': None, 'warm_ttft_p50_ms': None, 'warm_ttft_p95_ms': None, 'ttft_speedup': None, 'hit_rate': 0.046875}
+- repeats: 3/3
+
+- 结论 / 下一步: 阶段 8 服务化 interactive graph on
+
+### 2026-12-24 — Experiment Compare interactive （阶段 8）
+
+- commit: `5f4b9d3 (dirty)`
+- baseline_experiment_id: `exp-stage8-srv-off`
+- candidate_experiment_id: `exp-stage8-srv-on`
+- matched_cases: 1
+- status: PASS
+  - c1-in1024-out256-n20: PASS repeats=(2 vs 3)
+
+- 结论 / 下一步: 阶段 8 服务化 interactive graph on
+
 ## 阶段 9：重叠调度
 
 （待开始）
