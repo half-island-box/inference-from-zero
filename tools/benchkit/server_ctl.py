@@ -34,6 +34,7 @@ SERVER_ARG_FLAGS: dict[str, str] = {
     "scheduler_policy": "--sched-policy",
     "cuda_graph_max_bs": "--cuda-graph-max-bs",
     "cuda_graph_bs": "--cuda-graph-bs",
+    "disable_overlap_scheduling": "--disable-overlap-scheduling",
     "host": "--host",
     "port": "--port",
     "num_tokenizer": "--num-tokenizer",

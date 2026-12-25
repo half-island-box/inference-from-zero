@@ -57,6 +57,7 @@ class LLM:
         retain_states: bool = True,
         cuda_graph_max_bs: int | None = 0,
         cuda_graph_bs: Sequence[int] | None = None,
+        disable_overlap_scheduling: bool | None = None,
     ) -> None:
         self.device = torch.device(device)
         self.dtype = dtype
@@ -116,6 +117,7 @@ class LLM:
             model_id=model_path or "unknown",
             memory_ratio=memory_ratio,
             num_pages_override=explicit_num_pages,
+            disable_overlap_scheduling=disable_overlap_scheduling,
         )
         self.model_path = path
 

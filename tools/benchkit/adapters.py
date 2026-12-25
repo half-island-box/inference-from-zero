@@ -644,6 +644,11 @@ def artifact_dimensions(artifact: Mapping[str, Any]) -> dict[str, Any]:
         "model_quant": model_quant.get("method"),
         "kv_quant": kv_quant.get("method"),
         "cuda_graph_enabled": (int(bool(cuda_graph.get("enabled"))) if cuda_graph else None),
+        "overlap_scheduling": (
+            int(bool(scheduler.get("overlap_scheduling")))
+            if scheduler.get("overlap_scheduling") is not None
+            else None
+        ),
         "page_size": kv_cache.get("page_size") or attention.get("page_size"),
         "memory_ratio": kv_cache.get("memory_ratio") or kv_cache.get("gpu_memory_utilization"),
         "num_pages": kv_cache.get("num_pages"),
@@ -710,6 +715,7 @@ def artifact_to_list_row(artifact: Mapping[str, Any]) -> dict[str, Any]:
         "model_quant": dimensions["model_quant"],
         "kv_quant": dimensions["kv_quant"],
         "cuda_graph_enabled": dimensions["cuda_graph_enabled"],
+        "overlap_scheduling": dimensions["overlap_scheduling"],
         "page_size": dimensions["page_size"],
         "memory_ratio": dimensions["memory_ratio"],
         "num_pages": dimensions["num_pages"],
@@ -886,6 +892,7 @@ def _component_diff(
                 ("chunked_prefill", "Chunked Prefill"),
                 ("max_running_req", "max_running_req"),
                 ("max_extend_tokens", "max_extend_tokens"),
+                ("overlap_scheduling", "重叠调度"),
                 ("pd_separation.enabled", "PD 分离"),
             ],
             base_engine.get("scheduler") or {},

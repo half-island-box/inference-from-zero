@@ -109,6 +109,10 @@
             <select id="filter-cuda-graph"><option value="">全部</option></select>
           </label>
           <label>
+            重叠调度
+            <select id="filter-overlap-scheduling"><option value="">全部</option></select>
+          </label>
+          <label>
             Page Size
             <select id="filter-page-size"><option value="">全部</option></select>
           </label>
@@ -130,6 +134,10 @@
           </label>
         </div>
       </div>
+        <div class="runs-selection-bar">
+          <span id="runs-selection-info" class="muted">勾选 2 个 run 可直接对比（先选为 Baseline，后选为 Candidate）</span>
+          <button id="runs-compare-selected" class="btn primary" type="button" disabled>对比所选</button>
+        </div>
         <div id="runs-status" class="muted status-line"></div>
         <div id="runs-table-wrap" class="table-wrap"></div>
         <div id="runs-pagination" class="pagination">
@@ -246,6 +254,10 @@
           <label>
             CUDA Graph
             <select id="compare-filter-cuda-graph"><option value="">全部</option></select>
+          </label>
+          <label>
+            重叠调度
+            <select id="compare-filter-overlap-scheduling"><option value="">全部</option></select>
           </label>
           <label>
             Page Size

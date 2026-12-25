@@ -56,6 +56,7 @@ class ServerArgs:
     sched_policy: str = "prefill_first"
     cuda_graph_max_bs: int | None = 0
     cuda_graph_bs: tuple[int, ...] | None = None
+    disable_overlap_scheduling: bool = False
 
     server_host: str = "127.0.0.1"
     server_port: int = 1919
@@ -177,6 +178,11 @@ def parse_args(argv: list[str] | None = None, run_shell: bool = False) -> tuple[
         default=None,
         help="显式指定 CUDA Graph 捕获 batch size 列表（逗号分隔，优先于 --cuda-graph-max-bs）",
     )
+    parser.add_argument(
+        "--disable-overlap-scheduling",
+        action="store_true",
+        help="关闭重叠调度（默认开启；也可用 MINISGL_DISABLE_OVERLAP_SCHEDULING=1）",
+    )
     parser.add_argument("--host", dest="server_host", default="127.0.0.1")
     parser.add_argument("--port", dest="server_port", type=int, default=1919)
     parser.add_argument("--num-tokenizer", type=int, default=0)
@@ -208,6 +214,7 @@ def parse_args(argv: list[str] | None = None, run_shell: bool = False) -> tuple[
         sched_policy=parsed.sched_policy,
         cuda_graph_max_bs=parsed.cuda_graph_max_bs,
         cuda_graph_bs=parsed.cuda_graph_bs,
+        disable_overlap_scheduling=parsed.disable_overlap_scheduling,
         server_host=parsed.server_host,
         server_port=parsed.server_port,
         num_tokenizer=parsed.num_tokenizer,

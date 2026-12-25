@@ -40,12 +40,14 @@ class Env:
         self.MAX_EXTEND_TOKENS = _env_int("MAX_EXTEND_TOKENS", 8192)
         self.CHECK_INTEGRITY = _env_bool("CHECK_INTEGRITY", True)
         self.FLASHINFER_USE_TENSOR_CORES = _env_option_bool("FLASHINFER_USE_TENSOR_CORES")
+        self.DISABLE_OVERLAP_SCHEDULING = _env_bool("DISABLE_OVERLAP_SCHEDULING", False)
 
     def __str__(self) -> str:
         return (
             f"Env(cache_type={self.CACHE_TYPE}, attention_backend={self.ATTENTION_BACKEND}, "
             f"max_extend_tokens={self.MAX_EXTEND_TOKENS}, check_integrity={self.CHECK_INTEGRITY}, "
-            f"flashinfer_use_tensor_cores={self.FLASHINFER_USE_TENSOR_CORES})"
+            f"flashinfer_use_tensor_cores={self.FLASHINFER_USE_TENSOR_CORES}, "
+            f"disable_overlap_scheduling={self.DISABLE_OVERLAP_SCHEDULING})"
         )
 
 

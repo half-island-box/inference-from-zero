@@ -21,6 +21,7 @@
     runsPage: 1,
     runsPageSize: 20,
     runsTotal: 0,
+    selectedRunIds: [],
   };
 
   // ------------------------------------------------------------------ DOM 工具
@@ -99,6 +100,25 @@
   function fmtPct(value, digits) {
     if (!isNum(value)) return "—";
     return (value * 100).toFixed(digits === undefined ? 1 : digits) + "%";
+  }
+
+  function hasNonEmptyObject(value) {
+    return Boolean(
+      value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length > 0
+    );
+  }
+
+  function hasOneBatchData(summary) {
+    const oneBatch = summary && summary.one_batch;
+    if (!oneBatch || typeof oneBatch !== "object" || Array.isArray(oneBatch)) return false;
+    return Object.values(oneBatch).some((value) => {
+      if (typeof value === "number") return Number.isFinite(value);
+      if (typeof value === "string") return value.length > 0;
+      if (typeof value === "boolean") return true;
+      if (Array.isArray(value)) return value.length > 0;
+      if (value && typeof value === "object") return Object.keys(value).length > 0;
+      return false;
+    });
   }
 
   function fmtDeltaPct(value) {
@@ -852,6 +872,12 @@
       field: "cuda_graph_enabled",
       boolean: true,
     },
+    {
+      param: "overlap_scheduling",
+      idSuffix: "overlap-scheduling",
+      field: "overlap_scheduling",
+      boolean: true,
+    },
     { param: "page_size", idSuffix: "page-size", field: "page_size" },
     { param: "memory_ratio", idSuffix: "memory-ratio", field: "memory_ratio" },
     { param: "num_pages", idSuffix: "num-pages", field: "num_pages" },
@@ -972,6 +998,83 @@
     ];
   }
 
+  function updateSelectionControls() {
+    const count = state.selectedRunIds.length;
+    const info = $("#runs-selection-info");
+    const button = $("#runs-compare-selected");
+    if (info) {
+      info.textContent =
+        count === 0
+          ? "勾选 2 个 run 可直接对比（先选为 Baseline，后选为 Candidate）"
+          : `已选 ${count}/2 个 run（先选为 Baseline，后选为 Candidate）`;
+      info.title = state.selectedRunIds.join(" → ");
+    }
+    if (button) button.disabled = count !== 2;
+    document.querySelectorAll("#runs-table-wrap input.row-select").forEach((input) => {
+      const runId = input.dataset.runId;
+      const selected = state.selectedRunIds.includes(runId);
+      input.checked = selected;
+      input.disabled = !selected && count >= 2;
+    });
+  }
+
+  function toggleRunSelection(runId, checked) {
+    if (checked) {
+      if (!state.selectedRunIds.includes(runId)) {
+        if (state.selectedRunIds.length >= 2) {
+          updateSelectionControls();
+          return;
+        }
+        state.selectedRunIds.push(runId);
+      }
+    } else {
+      state.selectedRunIds = state.selectedRunIds.filter((id) => id !== runId);
+    }
+    updateSelectionControls();
+  }
+
+  async function compareSelectedRuns() {
+    if (state.selectedRunIds.length !== 2) return;
+    const [baselineId, candidateId] = state.selectedRunIds;
+    const info = $("#runs-selection-info");
+    try {
+      const rows = await api("/api/runs?limit=1000");
+      const baseline = rows.find((run) => run.run_id === baselineId);
+      const candidate = rows.find((run) => run.run_id === candidateId);
+      if (!baseline || !candidate) {
+        if (info) info.textContent = "所选 run 已不存在，请重新勾选";
+        return;
+      }
+      if (!runsComparable(baseline, candidate)) {
+        if (info) {
+          info.textContent =
+            "所选两个 run 不可直接比较（需同模型，且 timing 或正确性输出可对齐）";
+        }
+        return;
+      }
+      clearFilterControls("compare-");
+      state.compareRuns = rows;
+      state.compareMode = "run";
+      setCompareMode("run");
+      populateCompareSelects(rows);
+      $("#compare-baseline").value = baselineId;
+      populateCompareSelects(rows);
+      const candSelect = $("#compare-candidate");
+      if (!Array.from(candSelect.options).some((option) => option.value === candidateId)) {
+        if (info) info.textContent = "所选 candidate 不在可比较列表中";
+        return;
+      }
+      candSelect.value = candidateId;
+      updateCompareAvailability();
+      updateCompareHint();
+      clear($("#compare-result"));
+      showView("compare");
+      await runCompare();
+    } catch (error) {
+      if (info) info.textContent = `对比失败：${error.message}`;
+    }
+  }
+
   function runsTable(rows) {
     if (!rows.length) return emptyState("暂无符合条件的 run");
     const columns = [
@@ -1028,6 +1131,24 @@
         },
         [
           el("td", { className: "run-id" }, [
+            (() => {
+              const selected = state.selectedRunIds.includes(run.run_id);
+              const checkbox = el("input", {
+                type: "checkbox",
+                className: "row-select",
+                dataset: { runId: run.run_id },
+                title: "选择该 run 用于对比（最多 2 个）",
+                onClick: (event) => event.stopPropagation(),
+                onKeydown: (event) => event.stopPropagation(),
+                onChange: (event) => {
+                  event.stopPropagation();
+                  toggleRunSelection(run.run_id, event.target.checked);
+                },
+              });
+              checkbox.checked = selected;
+              checkbox.disabled = !selected && state.selectedRunIds.length >= 2;
+              return checkbox;
+            })(),
             run.run_id,
             run.repeat_count > 1
               ? el("span", {
@@ -1122,6 +1243,7 @@
           : "共 0 条 run";
       clear(wrap);
       wrap.appendChild(runsTable(rows));
+      updateSelectionControls();
       renderPagination(total, state.runsPage, state.runsPageSize, rows.length);
     } catch (error) {
       statusEl.textContent = `加载失败：${error.message}`;
@@ -1142,6 +1264,7 @@
     try {
       await api("/api/runs/" + encodeURIComponent(run.run_id), { method: "DELETE" });
       if (state.currentRunId === run.run_id) state.currentRunId = null;
+      state.selectedRunIds = state.selectedRunIds.filter((id) => id !== run.run_id);
       await refreshAll();
     } catch (error) {
       if (typeof window.alert === "function") window.alert(`删除失败：${error.message}`);
@@ -1154,6 +1277,8 @@
     try {
       const all = await api("/api/runs?limit=1000");
       state.allRuns = all;
+      const validIds = new Set(all.map((run) => run.run_id));
+      state.selectedRunIds = state.selectedRunIds.filter((id) => validIds.has(id));
       populateAllFilterOptions();
       await loadRunsPage();
       await loadCompareRuns();
@@ -1176,26 +1301,45 @@
     const e2el = summary.e2el_ms || {};
     const goodput = summary.goodput;
     const tiles = [kpiTile("请求", `${summary.ok ?? 0} / ${summary.failed ?? 0}`, "", "ok / 失败")];
-    if (summary.one_batch) {
+    if (hasOneBatchData(summary)) {
       const oneBatch = summary.one_batch;
       const prefill = oneBatch.prefill_ms || {};
       const decode = oneBatch.decode_step_ms || {};
-      tiles.push(
-        kpiTile("Prefill 中位", fmtNum(prefill.median, 3), "ms", `p95 ${fmtNum(prefill.p95, 3)} ms`),
-        kpiTile(
-          "Prefill 吞吐",
-          fmtNum(oneBatch.prefill_tokens_per_s),
-          "tok/s",
-          `batch ${oneBatch.batch_size} · in ${oneBatch.input_len}`
-        ),
-        kpiTile("Decode 步中位", fmtNum(decode.median, 3), "ms", `p95 ${fmtNum(decode.p95, 3)} ms`),
-        kpiTile(
-          "Decode 吞吐",
-          fmtNum(oneBatch.decode_tokens_per_s),
-          "tok/s",
-          `batch ${oneBatch.batch_size} · steps ${oneBatch.decode_steps ?? 0}`
-        )
-      );
+      if (isNum(prefill.median) || isNum(prefill.p95)) {
+        tiles.push(
+          kpiTile("Prefill 中位", fmtNum(prefill.median, 3), "ms", `p95 ${fmtNum(prefill.p95, 3)} ms`)
+        );
+      }
+      if (isNum(oneBatch.prefill_tokens_per_s)) {
+        tiles.push(
+          kpiTile(
+            "Prefill 吞吐",
+            fmtNum(oneBatch.prefill_tokens_per_s),
+            "tok/s",
+            `batch ${oneBatch.batch_size} · in ${oneBatch.input_len}`
+          )
+        );
+      }
+      if (isNum(decode.median) || isNum(decode.p95)) {
+        tiles.push(
+          kpiTile(
+            "Decode 步中位",
+            fmtNum(decode.median, 3),
+            "ms",
+            `p95 ${fmtNum(decode.p95, 3)} ms`
+          )
+        );
+      }
+      if (isNum(oneBatch.decode_tokens_per_s)) {
+        tiles.push(
+          kpiTile(
+            "Decode 吞吐",
+            fmtNum(oneBatch.decode_tokens_per_s),
+            "tok/s",
+            `batch ${oneBatch.batch_size} · steps ${oneBatch.decode_steps ?? 0}`
+          )
+        );
+      }
       return tiles;
     }
     if (timing === "none") {
@@ -1292,87 +1436,90 @@
     const tpot = summary.tpot_ms || {};
     const e2el = summary.e2el_ms || {};
 
-    if (summary.one_batch) {
+    if (hasOneBatchData(summary)) {
       const oneBatch = summary.one_batch;
       const prefill = oneBatch.prefill_ms || {};
       const decode = oneBatch.decode_step_ms || {};
-      const chart = createGroupedBarChart({
-        categories: ["Prefill", "Decode Step"],
-        series: [
-          { name: "median", color: SERIES_COLORS[0], values: [prefill.median, decode.median] },
-          { name: "p95", color: SERIES_COLORS[1], values: [prefill.p95, decode.p95] },
-        ],
-        unit: "ms",
-        valueDigits: 3,
-        title: "one_batch",
-      });
-      container.appendChild(
-        chartCard("单 Batch 步耗时", "固定形状 prefill / decode 单步延迟 (ms)", chart)
-      );
+      const hasTiming = [prefill.median, prefill.p95, decode.median, decode.p95].some(isNum);
+      if (hasTiming) {
+        const chart = createGroupedBarChart({
+          categories: ["Prefill", "Decode Step"],
+          series: [
+            { name: "median", color: SERIES_COLORS[0], values: [prefill.median, decode.median] },
+            { name: "p95", color: SERIES_COLORS[1], values: [prefill.p95, decode.p95] },
+          ],
+          unit: "ms",
+          valueDigits: 3,
+          title: "one_batch",
+        });
+        container.appendChild(
+          chartCard("单 Batch 步耗时", "固定形状 prefill / decode 单步延迟 (ms)", chart)
+        );
+      }
       return;
     }
 
     if (timing === "none") {
-      container.appendChild(
-        chartCard(
-          "时延图表",
-          "该产物为正确性基线，无 timing 数据",
-          emptyState("无时延数据；请查看下方 Cases 明细或与其它 run 做正确性对比")
-        )
-      );
       return;
     }
 
     if (timing === "decode_only") {
-      const itlChart = createGroupedBarChart({
-        categories: ["ITL"],
-        series: [
-          { name: "p50", color: SERIES_COLORS[0], values: [itl.p50] },
-          { name: "p90", color: SERIES_COLORS[1], values: [itl.p90] },
-          { name: "p99", color: SERIES_COLORS[2], values: [itl.p99] },
-        ],
-        unit: "ms",
-        valueDigits: 1,
-        title: "decode 步耗时",
-      });
-      container.appendChild(
-        chartCard(
-          "decode 步耗时",
-          "decode_only：仅有 decode_ms 分布，无 TTFT / E2EL",
-          itlChart
-        )
-      );
+      if ([itl.p50, itl.p90, itl.p99].some(isNum)) {
+        const itlChart = createGroupedBarChart({
+          categories: ["ITL"],
+          series: [
+            { name: "p50", color: SERIES_COLORS[0], values: [itl.p50] },
+            { name: "p90", color: SERIES_COLORS[1], values: [itl.p90] },
+            { name: "p99", color: SERIES_COLORS[2], values: [itl.p99] },
+          ],
+          unit: "ms",
+          valueDigits: 1,
+          title: "decode 步耗时",
+        });
+        container.appendChild(
+          chartCard(
+            "decode 步耗时",
+            "decode_only：仅有 decode_ms 分布，无 TTFT / E2EL",
+            itlChart
+          )
+        );
+      }
     } else {
-      const latencyChart = createGroupedBarChart({
-        categories: ["TTFT", "ITL", "TPOT", "E2EL"],
-        series: [
-          {
-            name: "p50",
-            color: SERIES_COLORS[0],
-            values: [ttft.p50, itl.p50, tpot.p50, e2el.p50].map((v) => (isNum(v) ? v : null)),
-          },
-          {
-            name: "p90",
-            color: SERIES_COLORS[1],
-            values: [ttft.p90, itl.p90, tpot.p90, e2el.p90].map((v) => (isNum(v) ? v : null)),
-          },
-          {
-            name: "p99",
-            color: SERIES_COLORS[2],
-            values: [ttft.p99, itl.p99, tpot.p99, e2el.p99].map((v) => (isNum(v) ? v : null)),
-          },
-        ],
-        unit: "ms",
-        valueDigits: 1,
-        title: "延迟分位",
-      });
-      container.appendChild(
-        chartCard(
-          "延迟分位",
-          "TTFT / ITL / TPOT / E2EL 的 p50 / p90 / p99 (ms)",
-          latencyChart
-        )
+      const hasLatency = [ttft, itl, tpot, e2el].some((metric) =>
+        [metric.p50, metric.p90, metric.p99].some(isNum)
       );
+      if (hasLatency) {
+        const latencyChart = createGroupedBarChart({
+          categories: ["TTFT", "ITL", "TPOT", "E2EL"],
+          series: [
+            {
+              name: "p50",
+              color: SERIES_COLORS[0],
+              values: [ttft.p50, itl.p50, tpot.p50, e2el.p50].map((v) => (isNum(v) ? v : null)),
+            },
+            {
+              name: "p90",
+              color: SERIES_COLORS[1],
+              values: [ttft.p90, itl.p90, tpot.p90, e2el.p90].map((v) => (isNum(v) ? v : null)),
+            },
+            {
+              name: "p99",
+              color: SERIES_COLORS[2],
+              values: [ttft.p99, itl.p99, tpot.p99, e2el.p99].map((v) => (isNum(v) ? v : null)),
+            },
+          ],
+          unit: "ms",
+          valueDigits: 1,
+          title: "延迟分位",
+        });
+        container.appendChild(
+          chartCard(
+            "延迟分位",
+            "TTFT / ITL / TPOT / E2EL 的 p50 / p90 / p99 (ms)",
+            latencyChart
+          )
+        );
+      }
     }
 
     const stats = run.server_stats || [];
@@ -1381,25 +1528,29 @@
         { name: "running", color: SERIES_COLORS[0], points: statsPoints(stats, "num_running_reqs") },
         { name: "waiting", color: SERIES_COLORS[1], points: statsPoints(stats, "num_waiting_reqs") },
       ];
-      container.appendChild(
-        chartCard(
-          "请求队列",
-          "压测期间运行中 / 等待中请求数",
-          createLineChart({ series: queueSeries, unit: "req", valueDigits: 0, title: "请求队列" })
-        )
-      );
+      if (queueSeries.some((series) => series.points.length > 0)) {
+        container.appendChild(
+          chartCard(
+            "请求队列",
+            "压测期间运行中 / 等待中请求数",
+            createLineChart({ series: queueSeries, unit: "req", valueDigits: 0, title: "请求队列" })
+          )
+        );
+      }
 
       const kvSeries = [
         { name: "已用页", color: SERIES_COLORS[0], points: statsPoints(stats, "kv_used_pages") },
         { name: "缓存页", color: SERIES_COLORS[1], points: statsPoints(stats, "kv_cache_pages") },
       ];
-      container.appendChild(
-        chartCard(
-          "KV 页使用",
-          "服务端 /stats 快照：已用页 / 前缀缓存页",
-          createLineChart({ series: kvSeries, unit: "页", valueDigits: 0, title: "KV 页使用" })
-        )
-      );
+      if (kvSeries.some((series) => series.points.length > 0)) {
+        container.appendChild(
+          chartCard(
+            "KV 页使用",
+            "服务端 /stats 快照：已用页 / 前缀缓存页",
+            createLineChart({ series: kvSeries, unit: "页", valueDigits: 0, title: "KV 页使用" })
+          )
+        );
+      }
 
       const memPoints = memoryPoints(stats);
       if (memPoints.length) {
@@ -1432,14 +1583,6 @@
           )
         );
       }
-    } else if (run.source !== "legacy_json") {
-      container.appendChild(
-        chartCard(
-          "服务端时序",
-          "该 run 未采集 server_stats（离线或未开启采样）",
-          emptyState("无服务端时序数据")
-        )
-      );
     }
 
     const requests = run.requests || [];
@@ -1511,12 +1654,15 @@
   function renderDetailSections(run) {
     const container = $("#detail-sections");
     clear(container);
-    const configCard = el("div", { className: "card" }, [
-      el("h2", { text: "配置快照" }),
-      el("pre", { className: "json-block", text: JSON.stringify(run.config || {}, null, 2) }),
-    ]);
-    container.appendChild(configCard);
-    if (run.correctness) {
+    if (hasNonEmptyObject(run.config)) {
+      container.appendChild(
+        el("div", { className: "card" }, [
+          el("h2", { text: "配置快照" }),
+          el("pre", { className: "json-block", text: JSON.stringify(run.config, null, 2) }),
+        ])
+      );
+    }
+    if (hasNonEmptyObject(run.correctness)) {
       container.appendChild(
         el("div", { className: "card" }, [
           el("h2", { text: "正确性" }),
@@ -1603,7 +1749,7 @@
       );
     }
     const summary = run.summary || {};
-    if (summary.one_batch) {
+    if (hasOneBatchData(summary)) {
       const oneBatch = summary.one_batch;
       const prefill = oneBatch.prefill_ms || {};
       const decode = oneBatch.decode_step_ms || {};
@@ -1649,14 +1795,6 @@
     const timing = (run.capabilities && run.capabilities.timing) || "full";
     const showRequests = requests.length > 0 && timing !== "none";
     if (!showRequests) {
-      if (!cases.length && !summary.one_batch) {
-        container.appendChild(
-          el("div", { className: "card" }, [
-            el("h2", { text: "请求明细" }),
-            emptyState("无请求记录"),
-          ])
-        );
-      }
       return;
     }
     const shown = requests.slice(0, 300);
@@ -2667,6 +2805,7 @@
       state.runsPage = 1;
       loadRunsPage();
     });
+    $("#runs-compare-selected").addEventListener("click", compareSelectedRuns);
     bindFilterEvents("", applyFilters);
     $("#compare-apply-filters").addEventListener("click", loadCompareRuns);
     $("#compare-clear-filters").addEventListener("click", () => {
