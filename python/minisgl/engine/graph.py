@@ -28,7 +28,7 @@ class GraphCaptureBuffer:
     input_ids: torch.Tensor
     out_loc: torch.Tensor
     positions: torch.Tensor
-    logits: torch.Tensor
+    logits: torch.Tensor # 预分配的显存区域，replay时放到这个地址
 
     @classmethod
     def init(cls, bs: int, vocab_size: int, device: torch.device) -> GraphCaptureBuffer:
@@ -107,6 +107,9 @@ def validate_cuda_graph_support(
 
 
 class GraphRunner:
+    """负责捕获和维护decode阶段的cuda graph，
+    并提供 replay 接口以消除逐 kernel launch 开销。
+    """
     def __init__(
         self,
         stream: torch.cuda.Stream | None,
@@ -164,6 +167,7 @@ class GraphRunner:
         pool = None
         with torch.cuda.stream(self.stream):
             for bs in sorted(self.graph_bs_list, reverse=True):
+                # 第一个捕获的图会建立显存池，后续图复用该池； -> bs从大到小捕获
                 graph = torch.cuda.CUDAGraph()
                 batch = Batch(reqs=[self.dummy_req] * bs, phase="decode")
                 batch.padded_reqs = batch.reqs

@@ -1548,7 +1548,11 @@ def _apply_cli_overrides(profile: Profile, args: argparse.Namespace, mode: str) 
         target["model"] = args.model
     if args.model_source is not None:
         target["model_source"] = args.model_source
-    if args.device is not None:
+    if args.device is not None and getattr(args, "cuda_device", None) is not None:
+        raise ValueError("--device and --cuda-device are mutually exclusive")
+    if getattr(args, "cuda_device", None) is not None:
+        target["device"] = args.cuda_device
+    elif args.device is not None:
         target["device"] = args.device
     if args.dtype is not None:
         target["dtype"] = args.dtype
@@ -1617,6 +1621,19 @@ def _apply_cli_overrides(profile: Profile, args: argparse.Namespace, mode: str) 
         profile.correctness = corr
 
 
+def _parse_cuda_device(value: str) -> str:
+    text = str(value).strip()
+    if text.isdigit():
+        return f"cuda:{text}"
+    if text == "cuda" or (text.startswith("cuda:") and text.split(":", 1)[1].strip().isdigit()):
+        return text
+    if text == "cpu":
+        return text
+    raise argparse.ArgumentTypeError(
+        f"invalid --cuda-device {value!r}; use a card index like 1 or cuda:1"
+    )
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="统一 Bench Runner：profile / 矩阵 / 基线对比")
     parser.add_argument("--profile", default="smoke", help="内置 profile 名或 profile JSON 路径")
@@ -1639,6 +1656,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--model", default=None)
     parser.add_argument("--model-source", choices=("modelscope", "huggingface"), default=None)
     parser.add_argument("--device", default=None)
+    parser.add_argument(
+        "--cuda-device",
+        "--gpu",
+        dest="cuda_device",
+        type=_parse_cuda_device,
+        default=None,
+        help="指定使用的 CUDA 卡（卡号如 1 或 cuda:1），等价于 --device cuda:1",
+    )
     parser.add_argument("--dtype", choices=("auto", "bfloat16", "float16", "float32"), default=None)
     parser.add_argument("--page-size", type=int, default=None)
     parser.add_argument("--cache-type", choices=("naive", "radix"), default=None)
