@@ -1,0 +1,92 @@
+{
+  "experiment_id": "exp-stage9-cs-on",
+  "created_at": "2026-12-25T16:51:25Z",
+  "profile": "concurrency_sweep",
+  "description": "并发扫描：1 → 128，观察吞吐与延迟退化",
+  "mode": "serving",
+  "label": "overlap-on",
+  "tags": [
+    "concurrency_sweep",
+    "profile:concurrency_sweep"
+  ],
+  "git_commit": "9dba179 (dirty)",
+  "model": "Qwen/Qwen3-0.6B",
+  "repeats": 3,
+  "engine_config": {
+    "model": "Qwen/Qwen3-0.6B",
+    "model_source": "modelscope",
+    "device": "cuda:7",
+    "dtype": "bfloat16",
+    "page_size": 16,
+    "cache_type": "radix",
+    "max_running_requests": 32,
+    "port": 1919,
+    "stats_interval": 0.2,
+    "attention_backend": "fi",
+    "num_pages": 512
+  },
+  "workload": {
+    "scenario": "concurrency_sweep",
+    "num_requests": "auto",
+    "requests_per_concurrency": 2,
+    "concurrency": [
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64,
+      128
+    ],
+    "input_len": 1024,
+    "output_len": 64,
+    "warmup": 1,
+    "exact_input": true,
+    "slo": {
+      "ttft": 2000.0,
+      "tpot": 100.0,
+      "e2el": 30000.0
+    },
+    "sample_interval": 0.2
+  },
+  "case_ids": [
+    "concurrency_1",
+    "concurrency_128",
+    "concurrency_16",
+    "concurrency_2",
+    "concurrency_32",
+    "concurrency_4",
+    "concurrency_64",
+    "concurrency_8"
+  ],
+  "run_ids": [
+    "20261225T165125Z-9dba179-overlap-on-c1-in1024-out64-n4-sp0-seed0-r0",
+    "20261225T165136Z-9dba179-overlap-on-c1-in1024-out64-n4-sp0-seed0-r1",
+    "20261225T165146Z-9dba179-overlap-on-c1-in1024-out64-n4-sp0-seed0-r2",
+    "20261225T165153Z-9dba179-overlap-on-c2-in1024-out64-n4-sp0-seed0-r0",
+    "20261225T165200Z-9dba179-overlap-on-c2-in1024-out64-n4-sp0-seed0-r1",
+    "20261225T165206Z-9dba179-overlap-on-c2-in1024-out64-n4-sp0-seed0-r2",
+    "20261225T165213Z-9dba179-overlap-on-c4-in1024-out64-n8-sp0-seed0-r0",
+    "20261225T165220Z-9dba179-overlap-on-c4-in1024-out64-n8-sp0-seed0-r1",
+    "20261225T165227Z-9dba179-overlap-on-c4-in1024-out64-n8-sp0-seed0-r2",
+    "20261225T165236Z-9dba179-overlap-on-c8-in1024-out64-n16-sp0-seed0-r0",
+    "20261225T165245Z-9dba179-overlap-on-c8-in1024-out64-n16-sp0-seed0-r1",
+    "20261225T165254Z-9dba179-overlap-on-c8-in1024-out64-n16-sp0-seed0-r2",
+    "20261225T165309Z-9dba179-overlap-on-c16-in1024-out64-n32-sp0-seed0-r0",
+    "20261225T165323Z-9dba179-overlap-on-c16-in1024-out64-n32-sp0-seed0-r1",
+    "20261225T165337Z-9dba179-overlap-on-c16-in1024-out64-n32-sp0-seed0-r2",
+    "20261225T165403Z-9dba179-overlap-on-c32-in1024-out64-n64-sp0-seed0-r0",
+    "20261225T165429Z-9dba179-overlap-on-c32-in1024-out64-n64-sp0-seed0-r1",
+    "20261225T165455Z-9dba179-overlap-on-c32-in1024-out64-n64-sp0-seed0-r2",
+    "20261225T165542Z-9dba179-overlap-on-c64-in1024-out64-n128-sp0-seed0-r0",
+    "20261225T165630Z-9dba179-overlap-on-c64-in1024-out64-n128-sp0-seed0-r1",
+    "20261225T165718Z-9dba179-overlap-on-c64-in1024-out64-n128-sp0-seed0-r2",
+    "20261225T165849Z-9dba179-overlap-on-c128-in1024-out64-n256-sp0-seed0-r0",
+    "20261225T170020Z-9dba179-overlap-on-c128-in1024-out64-n256-sp0-seed0-r1",
+    "20261225T170150Z-9dba179-overlap-on-c128-in1024-out64-n256-sp0-seed0-r2"
+  ],
+  "baseline_experiment_id": "exp-stage9-cs-off",
+  "baseline_selector": "exp-stage9-cs-off",
+  "notes": "阶段 9 concurrency_sweep overlap on"
+}

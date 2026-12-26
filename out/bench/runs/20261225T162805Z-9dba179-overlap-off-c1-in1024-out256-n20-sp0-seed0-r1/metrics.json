@@ -1,0 +1,82 @@
+{
+  "ok": 20,
+  "failed": 0,
+  "total": 20,
+  "wall_time_s": 176.38049092143774,
+  "ttft_ms": {
+    "p50": 64.83648531138897,
+    "p90": 70.76043635606766,
+    "p95": 71.02420181035995,
+    "p99": 86.73412352800369
+  },
+  "itl_ms": {
+    "p50": 34.028904512524605,
+    "p90": 35.76405718922615,
+    "p95": 36.558859050273895,
+    "p99": 40.72207398712635
+  },
+  "tpot_ms": {
+    "p50": 34.41906473508068,
+    "p90": 34.77610261270813,
+    "p95": 34.877835966500584,
+    "p99": 35.15384032153616
+  },
+  "e2el_ms": {
+    "p50": 8841.697992756963,
+    "p90": 8936.065251007676,
+    "p95": 8956.002235412598,
+    "p99": 9034.989718347788
+  },
+  "input_tokens": 20480,
+  "output_tokens": 5120,
+  "output_throughput_tok_s": 29.028153699155524,
+  "total_throughput_tok_s": 145.14076849577762,
+  "request_throughput_rps": 0.11339122538732627,
+  "goodput": {
+    "goodput_slos_ms": {
+      "ttft": 1000.0,
+      "tpot": 50.0,
+      "e2el": 20000.0
+    },
+    "good_requests": 20,
+    "request_goodput_rps": 0.11339122538732627,
+    "slo_attainment": 1.0,
+    "slo_attainment_by_metric": {
+      "ttft": 1.0,
+      "tpot": 1.0,
+      "e2el": 1.0
+    }
+  },
+  "peak_memory_gb": 2.591796875,
+  "steady_state_output_throughput_tok_s": null,
+  "steady_state_duration_s": null,
+  "steady_state_tokens": null,
+  "prompt_throughput_tok_s": 116.1126147966221,
+  "prefill_throughput_tok_s": 20810.196374979954,
+  "kv": {
+    "prefix_cache_hit_rate": 0.046875,
+    "token_capacity": 8192,
+    "used_tokens_peak": 7840.0,
+    "utilization_peak": 0.95703125,
+    "utilization_avg": 0.914551317233809,
+    "cache_pages_peak": 474.0
+  },
+  "memory": {
+    "gpu_total_memory_gb": 24.0,
+    "gpu_peak_used_gb": 21.6563720703125,
+    "gpu_headroom_gb": 20.62884521484375,
+    "gpu_utilization_pct_peak": 100.0,
+    "torch_peak_allocated_gb": 2.170334815979004,
+    "torch_peak_reserved_gb": 2.591796875
+  },
+  "prefix_cache": {
+    "cold_ttft_p50_ms": null,
+    "cold_ttft_p95_ms": null,
+    "warm_ttft_p50_ms": null,
+    "warm_ttft_p95_ms": null,
+    "ttft_speedup": null,
+    "hit_rate": 0.046875
+  },
+  "one_batch": {},
+  "extra": {}
+}
