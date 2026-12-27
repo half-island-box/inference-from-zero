@@ -625,6 +625,8 @@ def artifact_dimensions(artifact: Mapping[str, Any]) -> dict[str, Any]:
     cuda_graph = engine.get("cuda_graph") or {}
     model_quant = model.get("quantization") or {}
     kv_quant = kv_cache.get("quantization") or {}
+    optimization = artifact.get("optimization") or {}
+    optimization_switch = optimization.get("switch") or {}
     meta = artifact.get("meta") or {}
     return {
         "experiment_id": artifact.get("experiment_id"),
@@ -653,6 +655,11 @@ def artifact_dimensions(artifact: Mapping[str, Any]) -> dict[str, Any]:
         "memory_ratio": kv_cache.get("memory_ratio") or kv_cache.get("gpu_memory_utilization"),
         "num_pages": kv_cache.get("num_pages"),
         "token_capacity": kv_cache.get("token_capacity"),
+        "optimization_module": optimization.get("module"),
+        "optimization_variant": optimization.get("variant"),
+        "optimization_pair_id": optimization.get("pair_id"),
+        "optimization_switch_key": optimization_switch.get("key"),
+        "optimization_switch_value": optimization_switch.get("value"),
         "source": artifact.get("source"),
         "artifact_kind": artifact.get("artifact_kind"),
         "source_path": artifact.get("source_path"),
@@ -720,6 +727,12 @@ def artifact_to_list_row(artifact: Mapping[str, Any]) -> dict[str, Any]:
         "memory_ratio": dimensions["memory_ratio"],
         "num_pages": dimensions["num_pages"],
         "token_capacity": dimensions["token_capacity"],
+        "optimization_module": dimensions["optimization_module"],
+        "optimization_variant": dimensions["optimization_variant"],
+        "optimization_pair_id": dimensions["optimization_pair_id"],
+        "optimization_switch_key": dimensions["optimization_switch_key"],
+        "optimization_switch_value": dimensions["optimization_switch_value"],
+        "optimization": artifact.get("optimization"),
         "workload": artifact.get("workload") or {},
         "engine": artifact.get("engine") or {},
         "environment": artifact.get("environment") or {},
@@ -748,6 +761,11 @@ def artifact_to_run_record(
         repeat_count=int(artifact.get("repeat_count", 1) or 1),
         variance_warnings=[str(item) for item in artifact.get("variance_warnings") or []],
         correctness_outputs=list(artifact.get("correctness_outputs") or []),
+        optimization=(
+            dict(artifact["optimization"])
+            if isinstance(artifact.get("optimization"), Mapping)
+            else None
+        ),
     )
 
 
@@ -939,8 +957,28 @@ def _component_diff(
             )
         result.append({"group": group, "label": group_label, "items": items})
 
+    base_opt = baseline.get("optimization") or {}
+    cand_opt = candidate.get("optimization") or {}
     harness_pairs = [
         ("label", "Label", base_meta.get("label"), cand_meta.get("label")),
+        (
+            "optimization.module",
+            "优化模块",
+            base_opt.get("module"),
+            cand_opt.get("module"),
+        ),
+        (
+            "optimization.variant",
+            "优化变体",
+            base_opt.get("variant"),
+            cand_opt.get("variant"),
+        ),
+        (
+            "optimization.pair_id",
+            "配对组",
+            base_opt.get("pair_id"),
+            cand_opt.get("pair_id"),
+        ),
         ("source", "来源", baseline.get("source"), candidate.get("source")),
         (
             "artifact_kind",

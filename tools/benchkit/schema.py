@@ -123,6 +123,7 @@ class RunRecord:
     repeat_count: int = 1
     variance_warnings: list[str] = field(default_factory=list)
     correctness_outputs: list[dict[str, Any]] = field(default_factory=list)
+    optimization: dict[str, Any] | None = None
     schema_version: int = SCHEMA_VERSION
 
     def to_dict(self) -> dict[str, Any]:
@@ -144,6 +145,7 @@ class RunRecord:
             "repeat_count": self.repeat_count,
             "variance_warnings": list(self.variance_warnings),
             "correctness_outputs": list(self.correctness_outputs),
+            "optimization": self.optimization,
         }
 
     @classmethod
@@ -168,6 +170,11 @@ class RunRecord:
             repeat_count=int(data.get("repeat_count", 1) or 1),
             variance_warnings=[str(item) for item in data.get("variance_warnings") or []],
             correctness_outputs=list(data.get("correctness_outputs") or []),
+            optimization=(
+                dict(data["optimization"])
+                if isinstance(data.get("optimization"), Mapping)
+                else None
+            ),
         )
 
     def to_json(self, indent: int = 2) -> str:

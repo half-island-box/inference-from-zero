@@ -144,6 +144,8 @@ def list_experiments(store: RunStore) -> list[dict[str, Any]]:
                 "run_ids": run_ids,
                 "case_ids": case_ids,
                 "baseline_experiment_id": manifest.get("baseline_experiment_id"),
+                "optimization": manifest.get("optimization")
+                or (first_record.optimization if first_record is not None else None),
                 "has_manifest": bool(manifest),
             }
         )
@@ -223,6 +225,97 @@ def cleanup_experiment_after_delete(
             repeats.write_aggregate(root, repeats.aggregate_case(valid))
         else:
             agg_path.unlink(missing_ok=True)
+
+
+def _pair_run_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "run_id": row.get("run_id"),
+        "created_at": row.get("created_at"),
+        "label": row.get("label"),
+        "experiment_id": row.get("experiment_id"),
+        "repeat_index": int(row.get("repeat_index") or 0),
+        "repeat_count": int(row.get("repeat_count") or 1),
+        "model": row.get("model"),
+        "ttft_p50_ms": row.get("ttft_p50_ms"),
+        "output_throughput_tok_s": row.get("output_throughput_tok_s"),
+    }
+
+
+def group_optimization_pairs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把带 optimization 元数据的 run 按 module/pair_id/case 分组，并给出 on/off 建议。"""
+    groups: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        module = row.get("optimization_module")
+        if not module:
+            continue
+        key = (
+            str(module),
+            str(row.get("optimization_pair_id") or ""),
+            str(row.get("case_id") or ""),
+            str(row.get("model") or ""),
+            str(row.get("mode") or ""),
+        )
+        groups.setdefault(key, []).append(row)
+
+    def run_sort_key(row: Mapping[str, Any]) -> tuple[int, str, str]:
+        return (
+            int(row.get("repeat_index") or 0),
+            str(row.get("created_at") or ""),
+            str(row.get("run_id") or ""),
+        )
+
+    pairs: list[dict[str, Any]] = []
+    for key in sorted(groups):
+        module, pair_id, case_id, model, mode = key
+        variant_map: dict[str, list[dict[str, Any]]] = {}
+        for row in groups[key]:
+            variant = str(row.get("optimization_variant") or "")
+            variant_map.setdefault(variant, []).append(row)
+        for items in variant_map.values():
+            items.sort(key=run_sort_key)
+        order: list[str] = []
+        for preferred in ("off", "on"):
+            if preferred in variant_map:
+                order.append(preferred)
+        for variant in sorted(variant_map):
+            if variant not in order:
+                order.append(variant)
+        variants = [
+            {
+                "variant": variant,
+                "runs": [_pair_run_row(row) for row in variant_map[variant]],
+            }
+            for variant in order
+        ]
+        off_runs = variant_map.get("off") or []
+        on_runs = variant_map.get("on") or []
+        baseline_row: dict[str, Any] | None = None
+        candidate_row: dict[str, Any] | None = None
+        if off_runs and on_runs:
+            baseline_row, candidate_row = off_runs[0], on_runs[0]
+        elif len(order) >= 2:
+            baseline_row = variant_map[order[0]][0]
+            candidate_row = variant_map[order[1]][0]
+        elif order:
+            baseline_row = variant_map[order[0]][0]
+        pairs.append(
+            {
+                "group_id": "|".join(key),
+                "module": module,
+                "pair_id": pair_id or None,
+                "case_id": case_id or None,
+                "model": model or None,
+                "mode": mode or None,
+                "variants": variants,
+                "suggested_baseline_run_id": baseline_row.get("run_id") if baseline_row else None,
+                "suggested_candidate_run_id": (
+                    candidate_row.get("run_id") if candidate_row else None
+                ),
+                "comparable": bool(baseline_row and candidate_row),
+                "run_ids": [str(row.get("run_id")) for row in groups[key]],
+            }
+        )
+    return pairs
 
 
 def resolve_experiment_id(

@@ -245,3 +245,5 @@ def test_frontend_pagination_and_delete_assets() -> None:
     assert 'method: "DELETE"' in js
     assert "profile_trace" in js
     assert "correctness_outputs" in js
+    assert "resetRunSelection" in js
+    assert 'previousView === "compare"' in js

@@ -44,6 +44,8 @@ from tools.benchkit.spec import (
     build_environment_spec,
     build_workload_spec_dict,
     ensure_supported_engine_features,
+    normalize_optimization,
+    parse_optimization_switch,
     validate_specs,
 )
 from tools.benchkit.store import RunStore
@@ -360,6 +362,7 @@ def execute_serving_run(
     case_id: str | None = None,
     correctness: dict[str, Any] | None = None,
     correctness_outputs: list[dict[str, Any]] | None = None,
+    optimization: dict[str, Any] | None = None,
 ) -> RunRecord:
     from tools.benchkit.client import run_requests
 
@@ -459,6 +462,7 @@ def execute_serving_run(
         repeat_count=repeats,
         correctness=correctness,
         correctness_outputs=list(correctness_outputs or []),
+        optimization=optimization,
     )
     store.save(record)
     return record
@@ -594,6 +598,7 @@ def execute_offline_run(
     case_id: str | None = None,
     correctness: dict[str, Any] | None = None,
     correctness_outputs: list[dict[str, Any]] | None = None,
+    optimization: dict[str, Any] | None = None,
 ) -> RunRecord:
     store = store or RunStore(bench_dir)
     engine_for_spec = build_engine_spec_dict(engine_config)
@@ -669,6 +674,7 @@ def execute_offline_run(
         repeat_count=repeats,
         correctness=correctness,
         correctness_outputs=list(correctness_outputs or []),
+        optimization=optimization,
     )
     store.save(record)
     return record
@@ -753,6 +759,14 @@ def format_log_entry(
         lines.append(
             f"- correctness: mode={record.correctness.get('mode')} status={status} "
             f"matched={record.correctness.get('matched')}/{record.correctness.get('total')}"
+        )
+    if record.optimization:
+        opt = record.optimization
+        switch = opt.get("switch") or {}
+        lines.append(
+            f"- optimization: module={opt.get('module')} variant={opt.get('variant') or '-'} "
+            f"pair_id={opt.get('pair_id') or '-'} "
+            f"switch={switch.get('key')}={switch.get('value')}"
         )
     if summary.failed:
         first_error = next((req.error for req in record.requests if not req.ok), None)
@@ -918,6 +932,7 @@ def _save_skipped_record(
     runtime_info: dict[str, Any] | None = None,
     launch_server: bool = False,
     server_log: str | None = None,
+    optimization: dict[str, Any] | None = None,
 ) -> RunRecord:
     store = RunStore(bench_dir)
     workload_spec = build_workload_spec_dict(params, sweep_axis=_sweep_axis(params, sweep_keys))
@@ -966,6 +981,7 @@ def _save_skipped_record(
         environment=environment,
         correctness=correctness_result,
         correctness_outputs=list(correctness_outputs or []),
+        optimization=optimization,
     )
     store.save(record)
     return record
@@ -985,6 +1001,7 @@ def _write_manifest(
     records: list[RunRecord],
     baseline_selector: str | None,
     baseline_experiment_id: str | None = None,
+    optimization: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     created_at = (
         min((record.meta.created_at for record in records), default=format_utc(utc_now()))
@@ -1009,6 +1026,7 @@ def _write_manifest(
         "baseline_experiment_id": baseline_experiment_id,
         "baseline_selector": baseline_selector,
         "notes": notes,
+        "optimization": optimization,
     }
     experiments.write_experiment_manifest(bench_dir, manifest)
     return manifest
@@ -1075,6 +1093,7 @@ def run_profile(
     if repeats < 1:
         raise ValueError("repeats must be >= 1")
     corr_cfg = correctness.CorrectnessConfig.from_mapping(profile.correctness)
+    optimization = normalize_optimization(profile.optimization) if profile.optimization else None
     label = run_label or profile.name
     tags = list(dict.fromkeys([*profile.tags, *(extra_tags or []), f"profile:{profile.name}"]))
     notes = "" if log_note == "待填" else log_note
@@ -1134,6 +1153,7 @@ def run_profile(
             log_stage=log_stage,
             log_note=log_note,
             experiment_id=experiment_id,
+            optimization=optimization,
         )
         ok = bool(one_batch_records) and all(
             bool(record.summary.one_batch.get("verified")) for record in one_batch_records
@@ -1217,6 +1237,7 @@ def run_profile(
                     model=model_name,
                     correctness_result=correctness_result,
                     correctness_outputs=correctness_outputs,
+                    optimization=optimization,
                 )
                 case_records.append(record)
                 records.append(record)
@@ -1240,6 +1261,7 @@ def run_profile(
                         case_id=case_id,
                         correctness=correctness_result,
                         correctness_outputs=correctness_outputs,
+                        optimization=optimization,
                     )
                     case_records.append(record)
                     records.append(record)
@@ -1331,6 +1353,7 @@ def run_profile(
                         model=model_name,
                         correctness_result=correctness_result,
                         correctness_outputs=serving_outputs,
+                        optimization=optimization,
                         base_url=resolved_base_url,
                         runtime_info=runtime_info,
                         launch_server=controller is not None,
@@ -1362,6 +1385,7 @@ def run_profile(
                             case_id=case_id,
                             correctness=correctness_result,
                             correctness_outputs=serving_outputs,
+                            optimization=optimization,
                         )
                         case_records.append(record)
                         records.append(record)
@@ -1404,6 +1428,7 @@ def run_profile(
             model=model_name,
             records=records,
             baseline_selector=baseline_experiment,
+            optimization=optimization,
         )
     else:
         manifest = None
@@ -1620,6 +1645,27 @@ def _apply_cli_overrides(profile: Profile, args: argparse.Namespace, mode: str) 
     if corr:
         profile.correctness = corr
 
+    opt_updates: dict[str, Any] = {}
+    if getattr(args, "optimization_module", None) is not None:
+        opt_updates["module"] = args.optimization_module
+    if getattr(args, "optimization_variant", None) is not None:
+        opt_updates["variant"] = args.optimization_variant
+    if getattr(args, "optimization_pair_id", None) is not None:
+        opt_updates["pair_id"] = args.optimization_pair_id
+    if getattr(args, "optimization_switch", None) is not None:
+        opt_updates["switch"] = parse_optimization_switch(args.optimization_switch)
+    if opt_updates:
+        merged_opt = dict(profile.optimization or {})
+        if "switch" in opt_updates:
+            base_switch = merged_opt.get("switch")
+            merged_switch = dict(base_switch) if isinstance(base_switch, dict) else {}
+            merged_switch.update(opt_updates.pop("switch"))
+            merged_opt["switch"] = merged_switch
+        merged_opt.update(opt_updates)
+        profile.optimization = normalize_optimization(merged_opt) or {}
+    elif profile.optimization:
+        profile.optimization = normalize_optimization(profile.optimization) or {}
+
 
 def _parse_cuda_device(value: str) -> str:
     text = str(value).strip()
@@ -1645,6 +1691,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--tag", action="append", default=[])
     parser.add_argument("--repeats", type=int, default=None)
     parser.add_argument("--experiment-id", default=None)
+    parser.add_argument(
+        "--optimization-module", default=None, help="优化模块标识，如 overlap_scheduling"
+    )
+    parser.add_argument("--optimization-variant", default=None, help="on/off 等变体")
+    parser.add_argument(
+        "--optimization-pair-id",
+        "--ablation-id",
+        dest="optimization_pair_id",
+        default=None,
+        help="成对 on/off 实验的配对组标识",
+    )
+    parser.add_argument(
+        "--optimization-switch",
+        default=None,
+        help="目标开关 KEY=VALUE（如 disable_overlap_scheduling=false）",
+    )
     parser.add_argument("--baseline", default=None, help="baseline run_id 或 latest")
     parser.add_argument(
         "--baseline-experiment",

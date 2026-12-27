@@ -72,6 +72,18 @@
             Experiment ID
             <input id="filter-experiment" type="text" placeholder="exp-..." />
           </label>
+          <label>
+            优化模块
+            <select id="filter-optimization-module"><option value="">全部</option></select>
+          </label>
+          <label>
+            优化变体
+            <select id="filter-optimization-variant"><option value="">全部</option></select>
+          </label>
+          <label>
+            配对组
+            <select id="filter-optimization-pair"><option value="">全部</option></select>
+          </label>
           <button id="apply-filters" class="btn" type="button">筛选</button>
           <button id="clear-filters" class="btn ghost" type="button">清空</button>
         </div>
@@ -134,6 +146,13 @@
           </label>
         </div>
       </div>
+        <div id="optimization-pairs-panel" class="card optimization-pairs hidden">
+          <div class="optimization-pairs-head">
+            <h2>优化 on/off 配对</h2>
+            <span id="optimization-pairs-info" class="muted"></span>
+          </div>
+          <div id="optimization-pairs-list"></div>
+        </div>
         <div class="runs-selection-bar">
           <span id="runs-selection-info" class="muted">勾选 2 个 run 可直接对比（先选为 Baseline，后选为 Candidate）</span>
           <button id="runs-compare-selected" class="btn primary" type="button" disabled>对比所选</button>
@@ -218,6 +237,18 @@
           <label>
             Experiment ID
             <input id="compare-filter-experiment" type="text" placeholder="exp-..." />
+          </label>
+          <label>
+            优化模块
+            <select id="compare-filter-optimization-module"><option value="">全部</option></select>
+          </label>
+          <label>
+            优化变体
+            <select id="compare-filter-optimization-variant"><option value="">全部</option></select>
+          </label>
+          <label>
+            配对组
+            <select id="compare-filter-optimization-pair"><option value="">全部</option></select>
           </label>
           <button id="compare-apply-filters" class="btn" type="button">筛选</button>
           <button id="compare-clear-filters" class="btn ghost" type="button">清空</button>

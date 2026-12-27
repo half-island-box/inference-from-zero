@@ -72,6 +72,11 @@ _ALL_COLUMNS: dict[str, str] = {
     "one_batch_prefill_ms": "REAL",
     "one_batch_decode_step_ms": "REAL",
     "one_batch_decode_tokens_per_s": "REAL",
+    "optimization_module": "TEXT",
+    "optimization_variant": "TEXT",
+    "optimization_pair_id": "TEXT",
+    "optimization_switch_key": "TEXT",
+    "optimization_switch_value": "TEXT",
 }
 
 _DDL = (
@@ -111,6 +116,18 @@ def _num(value: Any) -> int | float | None:
     return value if isinstance(value, (int, float)) else None
 
 
+def _switch_value_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (int, float)):
+        return str(value)
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _extract_dimensions(record: RunRecord) -> dict[str, Any]:
     workload = record.workload or {}
     engine = record.engine or {}
@@ -122,6 +139,8 @@ def _extract_dimensions(record: RunRecord) -> dict[str, Any]:
     cuda_graph = engine.get("cuda_graph") or {}
     model_quant = model.get("quantization") or {}
     kv_quant = kv_cache.get("quantization") or {}
+    optimization = record.optimization or {}
+    optimization_switch = optimization.get("switch") or {}
     summary = record.summary
     return {
         "experiment_id": record.experiment_id,
@@ -166,6 +185,11 @@ def _extract_dimensions(record: RunRecord) -> dict[str, Any]:
         "one_batch_decode_tokens_per_s": (
             summary.one_batch.get("decode_tokens_per_s") if summary.one_batch else None
         ),
+        "optimization_module": optimization.get("module") or None,
+        "optimization_variant": optimization.get("variant") or None,
+        "optimization_pair_id": optimization.get("pair_id") or None,
+        "optimization_switch_key": optimization_switch.get("key") or None,
+        "optimization_switch_value": _switch_value_text(optimization_switch.get("value")),
     }
 
 
@@ -224,6 +248,7 @@ class RunStore:
             "repeat_index": record.repeat_index,
             "repeat_count": record.repeat_count,
             "variance_warnings": list(record.variance_warnings),
+            "optimization": record.optimization,
         }
         (artifact_dir / "config.json").write_text(
             json.dumps(config_payload, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -305,6 +330,11 @@ class RunStore:
             "one_batch_prefill_ms": dimensions["one_batch_prefill_ms"],
             "one_batch_decode_step_ms": dimensions["one_batch_decode_step_ms"],
             "one_batch_decode_tokens_per_s": dimensions["one_batch_decode_tokens_per_s"],
+            "optimization_module": dimensions["optimization_module"],
+            "optimization_variant": dimensions["optimization_variant"],
+            "optimization_pair_id": dimensions["optimization_pair_id"],
+            "optimization_switch_key": dimensions["optimization_switch_key"],
+            "optimization_switch_value": dimensions["optimization_switch_value"],
         }
         columns = ", ".join(row)
         placeholders = ", ".join("?" for _ in row)
@@ -386,6 +416,11 @@ class RunStore:
             repeat_count=int(config_payload.get("repeat_count", 1) or 1),
             variance_warnings=[str(item) for item in config_payload.get("variance_warnings") or []],
             correctness_outputs=correctness_outputs,
+            optimization=(
+                dict(config_payload["optimization"])
+                if isinstance(config_payload.get("optimization"), dict)
+                else None
+            ),
         )
 
     def list_runs(
@@ -422,6 +457,11 @@ class RunStore:
         memory_ratio_max: float | None = None,
         num_pages: int | None = None,
         token_capacity: int | None = None,
+        optimization_module: str | None = None,
+        optimization_variant: str | None = None,
+        optimization_pair_id: str | None = None,
+        optimization_switch_key: str | None = None,
+        optimization_switch_value: str | None = None,
         limit: int | None = 100,
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
@@ -461,6 +501,11 @@ class RunStore:
                 ("memory_ratio", memory_ratio),
                 ("num_pages", num_pages),
                 ("token_capacity", token_capacity),
+                ("optimization_module", optimization_module),
+                ("optimization_variant", optimization_variant),
+                ("optimization_pair_id", optimization_pair_id),
+                ("optimization_switch_key", optimization_switch_key),
+                ("optimization_switch_value", optimization_switch_value),
             )
             for column, value in filters:
                 if not add_eq(column, value):

@@ -126,16 +126,20 @@ black --check . && ruff check . && mypy python/minisgl
 # 统一 bench store（baseline/candidate 用不同 experiment_id 区分）
 EXP=out/bench
 
-# 1) baseline（feature off）
+# 1) baseline（feature off；--optimization-* 写入优化模块元数据，供控制台配对筛选）
 python -m tools.benchkit.runner --profile prefix_cache \
     --bench-dir $EXP --experiment-id exp-base --run-label base --cache-type naive \
-    --repeats 3 --tag baseline --append-log --log-stage 5 \
-    --log-note "baseline: naive prefix cache"
+    --repeats 3 --tag baseline \
+    --optimization-module prefix_cache --optimization-variant off \
+    --optimization-pair-id prefix-cache-pair --optimization-switch cache_type=naive \
+    --append-log --log-stage 5 --log-note "baseline: naive prefix cache"
 
 # 2) candidate（feature on；按 case_id 自动匹配 baseline 实验，支持 matrix 多 case）
 python -m tools.benchkit.runner --profile prefix_cache \
     --bench-dir $EXP --experiment-id exp-cand --run-label cand --cache-type radix \
     --repeats 3 --tag candidate --baseline-experiment exp-base \
+    --optimization-module prefix_cache --optimization-variant on \
+    --optimization-pair-id prefix-cache-pair --optimization-switch cache_type=radix \
     --append-log --log-stage 5 --log-note "candidate: radix prefix cache"
 
 # 也可以用 --baseline-experiment latest[:profile] 选择最近一次同 profile 实验

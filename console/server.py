@@ -6,7 +6,7 @@ import argparse
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -62,6 +62,11 @@ class ConsoleBackend:
         memory_ratio_max: float | None = None,
         num_pages: int | None = None,
         token_capacity: int | None = None,
+        optimization_module: str | None = None,
+        optimization_variant: str | None = None,
+        optimization_pair_id: str | None = None,
+        optimization_switch_key: str | None = None,
+        optimization_switch_value: str | None = None,
         limit: int | None = 200,
     ) -> list[dict[str, Any]]:
         return self.catalog.list_runs(
@@ -98,8 +103,16 @@ class ConsoleBackend:
             memory_ratio_max=memory_ratio_max,
             num_pages=num_pages,
             token_capacity=token_capacity,
+            optimization_module=optimization_module,
+            optimization_variant=optimization_variant,
+            optimization_pair_id=optimization_pair_id,
+            optimization_switch_key=optimization_switch_key,
+            optimization_switch_value=optimization_switch_value,
             limit=limit,
         )
+
+    def optimization_pairs(self, filters: dict[str, Any]) -> list[dict[str, Any]]:
+        return self.catalog.optimization_pairs(filters)
 
     def get_record(self, run_id: str) -> dict[str, Any] | None:
         return self.catalog.get_artifact(run_id)
@@ -141,6 +154,77 @@ class ConsoleBackend:
             "store_dir": str(self.store_dir),
             "has_store": self.has_store,
         }
+
+
+_STRING_QUERY_FILTERS = (
+    "model",
+    "label",
+    "mode",
+    "commit",
+    "tag",
+    "source",
+    "kind",
+    "experiment_id",
+    "scenario",
+    "cache_state",
+    "attention_backend",
+    "kv_management",
+    "prefix_cache_type",
+    "scheduler_mode",
+    "scheduler_policy",
+    "parallelism_type",
+    "model_quant",
+    "kv_quant",
+    "optimization_module",
+    "optimization_variant",
+    "optimization_pair_id",
+    "optimization_switch_key",
+    "optimization_switch_value",
+)
+_INT_QUERY_FILTERS = (
+    "concurrency",
+    "concurrency_min",
+    "concurrency_max",
+    "input_len",
+    "input_len_min",
+    "input_len_max",
+    "output_len",
+    "page_size",
+    "num_pages",
+    "token_capacity",
+)
+_FLOAT_QUERY_FILTERS = ("memory_ratio", "memory_ratio_min", "memory_ratio_max")
+_BOOL_QUERY_FILTERS = ("cuda_graph_enabled", "overlap_scheduling")
+
+
+def _parse_bool_query(value: str) -> bool:
+    lowered = value.strip().lower()
+    if lowered in ("1", "true", "yes", "on"):
+        return True
+    if lowered in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"invalid boolean query value: {value!r}")
+
+
+def _run_filters_from_query(query: Any) -> dict[str, Any]:
+    filters: dict[str, Any] = {}
+    for name in _STRING_QUERY_FILTERS:
+        value = query.get(name)
+        if value not in (None, ""):
+            filters[name] = str(value)
+    for name in _INT_QUERY_FILTERS:
+        value = query.get(name)
+        if value not in (None, ""):
+            filters[name] = int(value)
+    for name in _FLOAT_QUERY_FILTERS:
+        value = query.get(name)
+        if value not in (None, ""):
+            filters[name] = float(value)
+    for name in _BOOL_QUERY_FILTERS:
+        value = query.get(name)
+        if value not in (None, ""):
+            filters[name] = _parse_bool_query(str(value))
+    return filters
 
 
 def create_app(bench_dir: str | Path = "out") -> FastAPI:
@@ -188,6 +272,11 @@ def create_app(bench_dir: str | Path = "out") -> FastAPI:
         memory_ratio_max: float | None = Query(default=None),
         num_pages: int | None = Query(default=None),
         token_capacity: int | None = Query(default=None),
+        optimization_module: str | None = Query(default=None),
+        optimization_variant: str | None = Query(default=None),
+        optimization_pair_id: str | None = Query(default=None),
+        optimization_switch_key: str | None = Query(default=None),
+        optimization_switch_value: str | None = Query(default=None),
         limit: int = Query(default=200, ge=1, le=2000),
         page: int | None = Query(default=None, ge=1),
         per_page: int | None = Query(default=None, ge=1, le=500),
@@ -226,6 +315,11 @@ def create_app(bench_dir: str | Path = "out") -> FastAPI:
             "memory_ratio_max": memory_ratio_max,
             "num_pages": num_pages,
             "token_capacity": token_capacity,
+            "optimization_module": optimization_module,
+            "optimization_variant": optimization_variant,
+            "optimization_pair_id": optimization_pair_id,
+            "optimization_switch_key": optimization_switch_key,
+            "optimization_switch_value": optimization_switch_value,
         }
         if page is not None or per_page is not None:
             page = page or 1
@@ -236,6 +330,15 @@ def create_app(bench_dir: str | Path = "out") -> FastAPI:
             response.headers["X-Total-Count"] = str(total)
             return rows[start : start + page_limit]
         return backend.list_runs(**kwargs, limit=limit)
+
+    @app.get("/api/optimization_pairs")
+    def api_optimization_pairs(request: Request) -> dict[str, Any]:
+        try:
+            filters = _run_filters_from_query(request.query_params)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        pairs = backend.optimization_pairs(filters)
+        return {"pairs": pairs, "total": len(pairs)}
 
     @app.get("/api/runs/{run_id}")
     def api_run_detail(run_id: str) -> dict[str, Any]:

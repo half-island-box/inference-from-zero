@@ -18,6 +18,7 @@
     experiments: [],
     compareMode: "run",
     currentRunId: null,
+    currentView: "runs",
     runsPage: 1,
     runsPageSize: 20,
     runsTotal: 0,
@@ -878,6 +879,9 @@
       field: "overlap_scheduling",
       boolean: true,
     },
+    { param: "optimization_module", idSuffix: "optimization-module", field: "optimization_module" },
+    { param: "optimization_variant", idSuffix: "optimization-variant", field: "optimization_variant" },
+    { param: "optimization_pair_id", idSuffix: "optimization-pair", field: "optimization_pair_id" },
     { param: "page_size", idSuffix: "page-size", field: "page_size" },
     { param: "memory_ratio", idSuffix: "memory-ratio", field: "memory_ratio" },
     { param: "num_pages", idSuffix: "num-pages", field: "num_pages" },
@@ -980,6 +984,32 @@
     return parts.length ? parts.join(" · ") : "—";
   }
 
+  function optimizationSummary(run) {
+    const module = run.optimization_module || (run.module ?? "");
+    if (!module) return "";
+    const parts = [module];
+    const variant = run.optimization_variant ?? run.variant ?? "";
+    if (variant) parts.push(variant);
+    return parts.join(" · ");
+  }
+
+  function optimizationCell(run) {
+    if (!run.optimization_module) return el("span", { className: "muted", text: "—" });
+    const variant = String(run.optimization_variant || "").toLowerCase();
+    const badgeClass = variant === "on" ? "good" : variant === "off" ? "info" : "info";
+    const nodes = [badge(optimizationSummary(run), badgeClass)];
+    if (run.optimization_pair_id) {
+      nodes.push(
+        el("div", {
+          className: "muted",
+          style: { fontSize: "11px" },
+          text: `pair ${run.optimization_pair_id}`,
+        })
+      );
+    }
+    return el("div", { className: "tags", title: "优化模块 / 变体 / 配对组" }, nodes);
+  }
+
   function sourceKindCell(run) {
     const kind = run.artifact_kind || run.mode || "run";
     const source = run.source || "bench_store";
@@ -1033,10 +1063,8 @@
     updateSelectionControls();
   }
 
-  async function compareSelectedRuns() {
-    if (state.selectedRunIds.length !== 2) return;
-    const [baselineId, candidateId] = state.selectedRunIds;
-    const info = $("#runs-selection-info");
+  async function compareRunPair(baselineId, candidateId, info) {
+    if (!baselineId || !candidateId) return;
     try {
       const rows = await api("/api/runs?limit=1000");
       const baseline = rows.find((run) => run.run_id === baselineId);
@@ -1075,6 +1103,90 @@
     }
   }
 
+  async function compareSelectedRuns() {
+    if (state.selectedRunIds.length !== 2) return;
+    const [baselineId, candidateId] = state.selectedRunIds;
+    await compareRunPair(baselineId, candidateId, $("#runs-selection-info"));
+  }
+
+  function optimizationPairNode(pair) {
+    const header = [pair.model, pair.mode, pair.case_id].filter(Boolean).join(" · ");
+    const variantNodes = (pair.variants || []).map((variant) => {
+      const runIds = (variant.runs || []).map((run) => run.run_id);
+      const label = variant.variant || "未标变体";
+      const badgeClass = variant.variant === "off" ? "info" : variant.variant === "on" ? "good" : "info";
+      const node = el("span", { className: "optimization-pair-variant" }, [
+        badge(label, badgeClass),
+        el("span", {
+          className: "optimization-pair-run",
+          title: runIds.join(", "),
+          text: `${runIds.length} 条${runIds.length === 1 ? ` · ${runIds[0]}` : ""}`,
+        }),
+      ]);
+      return node;
+    });
+    const compareButton = el("button", {
+      className: "btn primary",
+      type: "button",
+      text: "对比 on/off",
+      title: pair.comparable
+        ? `${pair.suggested_candidate_run_id} vs ${pair.suggested_baseline_run_id}`
+        : "需要同组同时存在 off/on（或至少两个变体）",
+      onClick: () => {
+        if (!pair.comparable) return;
+        compareRunPair(
+          pair.suggested_baseline_run_id,
+          pair.suggested_candidate_run_id,
+          $("#runs-selection-info")
+        );
+      },
+    });
+    compareButton.disabled = !pair.comparable;
+    return el("div", { className: "optimization-pair-row" }, [
+      el("div", { className: "optimization-pair-main" }, [
+        el("div", {
+          className: "optimization-pair-title",
+          text: `${pair.module}${pair.pair_id ? ` · pair ${pair.pair_id}` : ""}`,
+        }),
+        header ? el("div", { className: "muted", text: header }) : null,
+        el("div", { className: "optimization-pair-variants" }, variantNodes),
+      ]),
+      compareButton,
+    ]);
+  }
+
+  async function loadOptimizationPairs() {
+    const panel = $("#optimization-pairs-panel");
+    const list = $("#optimization-pairs-list");
+    const info = $("#optimization-pairs-info");
+    if (!panel || !list) return;
+    try {
+      const filters = collectFilters("");
+      delete filters.optimization_variant;
+      const params = new URLSearchParams();
+      Object.entries(filters).forEach(([key, value]) => {
+        if (value !== undefined && value !== null && value !== "") params.set(key, value);
+      });
+      const query = params.toString();
+      const data = await api("/api/optimization_pairs" + (query ? "?" + query : ""));
+      const pairs = data.pairs || [];
+      if (!pairs.length) {
+        panel.classList.add("hidden");
+        clear(list);
+        if (info) info.textContent = "";
+        return;
+      }
+      panel.classList.remove("hidden");
+      if (info) info.textContent = `共 ${pairs.length} 组配对（按 module / pair_id / case 自动分组）`;
+      clear(list);
+      pairs.forEach((pair) => list.appendChild(optimizationPairNode(pair)));
+    } catch (error) {
+      panel.classList.add("hidden");
+      clear(list);
+      if (info) info.textContent = "";
+    }
+  }
+
   function runsTable(rows) {
     if (!rows.length) return emptyState("暂无符合条件的 run");
     const columns = [
@@ -1084,6 +1196,7 @@
       "来源 / 类型",
       "工作负载",
       "引擎配置",
+      "优化",
       "模型",
       "Label",
       "Tags",
@@ -1162,6 +1275,7 @@
           el("td", {}, sourceKindCell(run)),
           el("td", { text: workloadSummary(run) }),
           el("td", { text: engineSummary(run) }),
+          el("td", {}, optimizationCell(run)),
           el("td", { text: run.model }),
           el("td", { text: run.label }),
           el("td", {}, tagsNode(run.tags)),
@@ -1255,7 +1369,8 @@
 
   async function applyFilters() {
     state.runsPage = 1;
-    return loadRunsPage();
+    await loadRunsPage();
+    await loadOptimizationPairs();
   }
 
   async function deleteRun(run) {
@@ -1281,6 +1396,7 @@
       state.selectedRunIds = state.selectedRunIds.filter((id) => validIds.has(id));
       populateAllFilterOptions();
       await loadRunsPage();
+      await loadOptimizationPairs();
       await loadCompareRuns();
       await loadExperiments();
     } catch (error) {
@@ -1662,6 +1778,39 @@
         ])
       );
     }
+    if (run.optimization && run.optimization.module) {
+      const opt = run.optimization;
+      const switchInfo = opt.switch || {};
+      const rowsData = [
+        ["模块", opt.module],
+        ["变体", opt.variant || "—"],
+        ["配对组", opt.pair_id || "—"],
+        ["目标开关", switchInfo.key ? `${switchInfo.key} = ${String(switchInfo.value)}` : "—"],
+      ];
+      container.appendChild(
+        el("div", { className: "card" }, [
+          el("h2", { text: "优化模块" }),
+          el(
+            "div",
+            { className: "table-wrap" },
+            [
+              el("table", { className: "data-table" }, [
+                el(
+                  "tbody",
+                  {},
+                  rowsData.map(([label, value]) =>
+                    el("tr", {}, [
+                      el("td", { text: label }),
+                      el("td", { className: "scroll-cell", text: String(value) }),
+                    ])
+                  )
+                ),
+              ]),
+            ]
+          ),
+        ])
+      );
+    }
     if (hasNonEmptyObject(run.correctness)) {
       container.appendChild(
         el("div", { className: "card" }, [
@@ -1878,6 +2027,9 @@
           : null,
         run.experiment_id ? `exp ${run.experiment_id}` : null,
         run.case_id ? `case ${run.case_id}` : null,
+        run.optimization && run.optimization.module
+          ? `优化 ${optimizationSummary(run.optimization)}`
+          : null,
       ]
         .filter(Boolean)
         .join(" · ");
@@ -1978,7 +2130,10 @@
   }
 
   function compareExperimentOptionLabel(exp) {
-    return `${exp.created_at || "?"} · ${exp.label || ""} · ${exp.mode || ""} · ${exp.model || ""} · ${exp.experiment_id}`;
+    const opt = exp.optimization && exp.optimization.module
+      ? ` · ${exp.optimization.module}${exp.optimization.variant ? "/" + exp.optimization.variant : ""}`
+      : "";
+    return `${exp.created_at || "?"} · ${exp.label || ""} · ${exp.mode || ""} · ${exp.model || ""}${opt} · ${exp.experiment_id}`;
   }
 
   function populateExperimentSelects() {
@@ -2733,13 +2888,23 @@
   }
 
   // ------------------------------------------------------------------ 视图与主题
+  function resetRunSelection() {
+    state.selectedRunIds = [];
+    updateSelectionControls();
+  }
+
   function showView(view) {
+    const previousView = state.currentView;
     const views = { runs: $("#view-runs"), detail: $("#view-detail"), compare: $("#view-compare") };
     Object.entries(views).forEach(([name, node]) => {
       node.classList.toggle("hidden", name !== view);
     });
     $("#tab-runs").classList.toggle("active", view === "runs" || view === "detail");
     $("#tab-compare").classList.toggle("active", view === "compare");
+    if (view === "runs" && previousView === "compare") {
+      resetRunSelection();
+    }
+    state.currentView = view;
     if (view === "compare") {
       if (state.compareRuns.length === 0) loadCompareRuns();
       if (state.experiments.length === 0) loadExperiments();

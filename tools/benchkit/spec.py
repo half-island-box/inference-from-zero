@@ -346,6 +346,111 @@ class EngineSpec:
         )
 
 
+@dataclass
+class OptimizationSwitchSpec:
+    key: str | None = None
+    value: Any = None
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any] | None) -> OptimizationSwitchSpec:
+        if data is None:
+            return cls()
+        if not isinstance(data, Mapping):
+            raise ValueError("optimization.switch expects a mapping")
+        return cls(
+            key=None if data.get("key") is None else str(data.get("key")),
+            value=data.get("value"),
+        )
+
+
+@dataclass
+class OptimizationSpec:
+    module: str = ""
+    variant: str = ""
+    pair_id: str | None = None
+    switch: OptimizationSwitchSpec = field(default_factory=OptimizationSwitchSpec)
+
+    @property
+    def active(self) -> bool:
+        return bool(self.module or self.variant or self.pair_id or self.switch.key)
+
+    def validate(self) -> None:
+        self.module = str(self.module or "").strip()
+        self.variant = str(self.variant or "").strip().lower()
+        if self.pair_id is not None:
+            self.pair_id = str(self.pair_id).strip() or None
+        if self.switch.key is not None:
+            self.switch.key = str(self.switch.key).strip() or None
+        if self.switch.value is not None and not self.switch.key:
+            raise ValueError("optimization.switch.key is required when switch.value is set")
+        if self.active and not self.module:
+            raise ValueError("optimization.module is required when optimization metadata is set")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "module": self.module,
+            "variant": self.variant,
+            "pair_id": self.pair_id,
+            "switch": {"key": self.switch.key, "value": self.switch.value},
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> OptimizationSpec:
+        if not isinstance(data, Mapping):
+            raise ValueError("optimization expects a mapping")
+        return cls(
+            module=str(data.get("module") or ""),
+            variant=str(data.get("variant") or ""),
+            pair_id=data.get("pair_id"),
+            switch=OptimizationSwitchSpec.from_dict(data.get("switch")),
+        )
+
+
+def normalize_optimization(
+    data: Mapping[str, Any] | OptimizationSpec | None,
+) -> dict[str, Any] | None:
+    if data is None:
+        return None
+    if isinstance(data, OptimizationSpec):
+        spec = data
+    elif isinstance(data, Mapping):
+        if not data:
+            return None
+        spec = OptimizationSpec.from_dict(data)
+    else:
+        raise ValueError("optimization expects a mapping")
+    spec.validate()
+    if not spec.active:
+        return None
+    return spec.to_dict()
+
+
+def parse_optimization_switch(text: str) -> dict[str, Any]:
+    if "=" not in text:
+        raise ValueError(f"invalid optimization switch {text!r}; expected KEY=VALUE")
+    key, raw = text.split("=", 1)
+    key = key.strip()
+    if not key:
+        raise ValueError(f"invalid optimization switch {text!r}; key must not be empty")
+    raw = raw.strip()
+    lower = raw.lower()
+    if lower == "true":
+        value: Any = True
+    elif lower == "false":
+        value = False
+    elif lower in ("null", "none"):
+        value = None
+    else:
+        try:
+            value = int(raw)
+        except ValueError:
+            try:
+                value = float(raw)
+            except ValueError:
+                value = raw
+    return {"key": key, "value": value}
+
+
 def normalize_workload_spec(data: Mapping[str, Any]) -> dict[str, Any]:
     spec = WorkloadSpec.from_dict(data)
     return spec.to_dict()

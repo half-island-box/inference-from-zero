@@ -1870,19 +1870,19 @@ black --check . && ruff check . && mypy python/minisgl
 #     覆盖 torch / fi / fa 以及 fi/fa + CUDA Graph（缺依赖时自动 skip）
 uv pip install -e ".[flashinfer]" --torch-backend=cu128
 uv pip install -e ".[fa]" --torch-backend=cu128
-CUDA_VISIBLE_DEVICES=1 pytest tests/test_overlap_scheduler_gpu.py -m gpu -q
+CUDA_VISIBLE_DEVICES=7 pytest tests/test_overlap_scheduler_gpu.py -m gpu -q
 # 相邻回归
-CUDA_VISIBLE_DEVICES=1 pytest tests/test_continuous_generation.py \
+CUDA_VISIBLE_DEVICES=7 pytest tests/test_continuous_generation.py \
     tests/test_cuda_graph_gpu.py tests/test_flashinfer_backend.py \
     tests/test_flash_attention_backend.py -m gpu -q
 
 # 1b. GPU：固定 20 prompt 生成 —— overlap off / on 以及阶段 0 黄金基线逐 token 对齐
 #     注：--cuda-graph-max-bs 32 需配合 --attn fi/fa；若只测 torch 后端去掉该参数
-python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:7 \
     --page-size 16 --num-pages 512 --attn fi --cuda-graph-max-bs 32 \
     --disable-overlap-scheduling --output out/stage9_off/Qwen__Qwen3-0.6B \
     --append-log --log-stage 9 --log-note "阶段 9 overlap off 基线"
-python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:7 \
     --page-size 16 --num-pages 512 --attn fi --cuda-graph-max-bs 32 \
     --output out/stage9_on/Qwen__Qwen3-0.6B \
     --append-log --log-stage 9 --log-note "阶段 9 overlap on"
@@ -1892,84 +1892,93 @@ python tools/compare.py --baseline out/golden/Qwen__Qwen3-0.6B/golden.json \
                         --actual   out/stage9_on/Qwen__Qwen3-0.6B/golden.json
 
 # 1c. GPU：服务化 overlap on 与离线 LLM 逐 prompt 一致
-python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 16 \
+python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:7 --page-size 16 \
     --num-pages 512 --attn fi --cuda-graph-max-bs 32 --cache-type radix \
     --max-running-requests 50 --port 1919
 curl -s http://127.0.0.1:1919/api/engine    # 检查 engine.scheduler.overlap_scheduling=true
 curl -s http://127.0.0.1:1919/stats
 python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
-    --offline-model Qwen/Qwen3-0.6B --device cuda:1 --num-pages 8192 \
+    --offline-model Qwen/Qwen3-0.6B --device cuda:7 --num-pages 8192 \
     --max-tokens 16 --limit 20 --concurrency 20 \
     --append-log --log-stage 9 --log-note "阶段 9 服务端一致性"
 # 中止请求在重叠态下正确回收（CPU 单测已覆盖，GPU 可用服务端客户端取消请求复验）
 
+# ---- Gate 2 + Gate 3：串行执行（nohup 后台；日志写入 out/stage9_gate2_3_<timestamp>.log） ----
+mkdir -p out
+STAGE9_LOG="out/stage9_gate2_3_$(date +%Y%m%d_%H%M%S).log"
+nohup bash -c '
+cd ~/Coding/inference-from-zero
+source .venv/bin/activate
+
+echo "========== Gate 2: performance A/B =========="
 # ---- Gate 2：性能 A/B（同 GPU / 同负载 / 同 attn，仅切 overlap；repeats=3） ----
 # 关闭方式：CLI --disable-overlap-scheduling，或环境变量
 #   MINISGL_DISABLE_OVERLAP_SCHEDULING=1 python ...（两者等效）
 # 2a. 离线 CPU-bound 小 batch（1 req，短输入长输出，测 CPU 调度隐藏收益）
-python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench --cuda-device 1 \
+python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench --cuda-device 7 \
     --attn fi --page-size 16 --num-pages 1024 --max-running-requests 16 \
     --num-requests 1 --input-len 128 --output-len 256 --warmup 1 --repeats 3 \
     --disable-overlap-scheduling --experiment-id exp-stage9-off-b1 --run-label overlap-off \
     --append-log --log-stage 9 --log-note "阶段 9 离线 batch=1 overlap off"
-python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench --cuda-device 1 \
+python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench --cuda-device 7 \
     --attn fi --page-size 16 --num-pages 1024 --max-running-requests 16 \
     --num-requests 1 --input-len 128 --output-len 256 --warmup 1 --repeats 3 \
     --experiment-id exp-stage9-on-b1 --run-label overlap-on \
     --baseline-experiment exp-stage9-off-b1 \
     --append-log --log-stage 9 --log-note "阶段 9 离线 batch=1 overlap on"
 # 2b. 离线 GPU-bound 大 batch（32 req，确认不退化）
-python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench --cuda-device 1 \
+python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench --cuda-device 7 \
     --attn fi --page-size 16 --num-pages 2048 --max-running-requests 32 \
     --num-requests 32 --input-len 512 --output-len 32 --warmup 1 --repeats 3 \
     --disable-overlap-scheduling --experiment-id exp-stage9-off-b32 --run-label overlap-off \
     --append-log --log-stage 9 --log-note "阶段 9 离线 batch=32 overlap off"
-python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench --cuda-device 1 \
+python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench --cuda-device 7 \
     --attn fi --page-size 16 --num-pages 2048 --max-running-requests 32 \
     --num-requests 32 --input-len 512 --output-len 32 --warmup 1 --repeats 3 \
     --experiment-id exp-stage9-on-b32 --run-label overlap-on \
     --baseline-experiment exp-stage9-off-b32 \
     --append-log --log-stage 9 --log-note "阶段 9 离线 batch=32 overlap on"
 # 2c. 服务化 interactive / 低并发 concurrency_sweep（重点看 ITL/TPOT p50/p95）
-python -m tools.benchkit.runner --profile interactive --bench-dir out/bench --cuda-device 1 \
+python -m tools.benchkit.runner --profile interactive --bench-dir out/bench --cuda-device 7 \
     --attn fi --page-size 16 --num-pages 512 --max-running-requests 32 \
     --disable-overlap-scheduling --experiment-id exp-stage9-srv-off --run-label overlap-off \
     --repeats 3 --append-log --log-stage 9 --log-note "阶段 9 服务化 interactive overlap off"
-python -m tools.benchkit.runner --profile interactive --bench-dir out/bench --cuda-device 1 \
+python -m tools.benchkit.runner --profile interactive --bench-dir out/bench --cuda-device 7 \
     --attn fi --page-size 16 --num-pages 512 --max-running-requests 32 \
     --experiment-id exp-stage9-srv-on --run-label overlap-on \
     --baseline-experiment exp-stage9-srv-off --repeats 3 \
     --append-log --log-stage 9 --log-note "阶段 9 服务化 interactive overlap on"
-python -m tools.benchkit.runner --profile concurrency_sweep --bench-dir out/bench --cuda-device 1 \
+python -m tools.benchkit.runner --profile concurrency_sweep --bench-dir out/bench --cuda-device 7 \
     --attn fi --page-size 16 --num-pages 512 --max-running-requests 32 \
     --disable-overlap-scheduling --experiment-id exp-stage9-cs-off --run-label overlap-off \
     --repeats 3 --append-log --log-stage 9 --log-note "阶段 9 concurrency_sweep overlap off"
-python -m tools.benchkit.runner --profile concurrency_sweep --bench-dir out/bench --cuda-device 1 \
+python -m tools.benchkit.runner --profile concurrency_sweep --bench-dir out/bench --cuda-device 7 \
     --attn fi --page-size 16 --num-pages 512 --max-running-requests 32 \
     --experiment-id exp-stage9-cs-on --run-label overlap-on \
     --baseline-experiment exp-stage9-cs-off --repeats 3 \
     --append-log --log-stage 9 --log-note "阶段 9 concurrency_sweep overlap on"
 # 2d. 连续压测 1000 条：无 IMA / 无 hang / 无显存泄漏
-python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:7 \
     --page-size 16 --num-pages 4096 --attn fi --cuda-graph-max-bs 32 \
     --bench-num-requests 1000 --bench-input-len 128 --bench-output-len 16 \
     --bench-mixed --warmup 1 --append-log --log-stage 9 \
     --log-note "阶段 9 1000 请求重叠压测"
 
+echo "========== Gate 3: attribution =========="
 # ---- Gate 3：归因与剖析 ----
 # 3a. torch profiler chrome trace（观察 scheduler stream 准备与 engine stream 执行）
-python -m tools.benchkit.runner --profile interactive --bench-dir out/bench --cuda-device 1 \
+python -m tools.benchkit.runner --profile interactive --bench-dir out/bench --cuda-device 7 \
     --attn fi --page-size 16 --num-pages 512 --max-running-requests 32 \
     --repeats 1 --profile-trace-dir out/profiles \
     --append-log --log-stage 9 --log-note "阶段 9 profiler trace"
 # 3b. nsys 时间线对比 on/off（看 CPU 调度与 GPU 执行是否重叠）
 nsys profile --trace=cuda,nvtx -o out/stage9_nsys_off -f true \
-    python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:7 \
     --page-size 16 --num-pages 1024 --attn fi --cuda-graph-max-bs 32 \
     --disable-overlap-scheduling --bench-num-requests 16 --bench-input-len 256 \
     --bench-output-len 64 --warmup 1
 nsys profile --trace=cuda,nvtx -o out/stage9_nsys_on -f true \
-    python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
+    python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:7 \
     --page-size 16 --num-pages 1024 --attn fi --cuda-graph-max-bs 32 \
     --bench-num-requests 16 --bench-input-len 256 --bench-output-len 64 --warmup 1
 # 3c. Compare 查看 component_diff（scheduler.overlap_scheduling）与 stats 时序
@@ -1977,6 +1986,9 @@ python -m tools.benchkit.compare --bench-dir out/bench \
     --baseline-experiment exp-stage9-srv-off --candidate-experiment exp-stage9-srv-on
 python -m tools.benchkit.compare --bench-dir out/bench \
     --baseline-experiment exp-stage9-off-b32 --candidate-experiment exp-stage9-on-b32
+' > "$STAGE9_LOG" 2>&1 &
+echo "started stage9 Gate2/3 serial job: pid=$! log=$STAGE9_LOG"
+# 查看进度：tail -f "$STAGE9_LOG"
 
 # ---- Gate 4：归档 ----
 # 以上命令均已 --append-log --log-stage 9 写入 experiments/log.md 阶段 9；

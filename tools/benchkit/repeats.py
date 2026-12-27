@@ -268,6 +268,7 @@ def aggregate_to_record(aggregate: RepeatAggregate, records: Sequence[RunRecord]
         repeat_count=aggregate.repeat_count,
         variance_warnings=list(aggregate.variance_warnings),
         correctness_outputs=outputs,
+        optimization=dict(first.optimization) if first.optimization else None,
     )
 
 

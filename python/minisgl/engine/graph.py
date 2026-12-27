@@ -28,7 +28,7 @@ class GraphCaptureBuffer:
     input_ids: torch.Tensor
     out_loc: torch.Tensor
     positions: torch.Tensor
-    logits: torch.Tensor # 预分配的显存区域，replay时放到这个地址
+    logits: torch.Tensor  # 预分配的显存区域，replay时放到这个地址
 
     @classmethod
     def init(cls, bs: int, vocab_size: int, device: torch.device) -> GraphCaptureBuffer:
@@ -110,6 +110,7 @@ class GraphRunner:
     """负责捕获和维护decode阶段的cuda graph，
     并提供 replay 接口以消除逐 kernel launch 开销。
     """
+
     def __init__(
         self,
         stream: torch.cuda.Stream | None,

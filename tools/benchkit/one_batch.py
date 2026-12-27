@@ -26,6 +26,8 @@ from tools.benchkit.spec import (
     build_environment_spec,
     build_workload_spec_dict,
     ensure_supported_engine_features,
+    normalize_optimization,
+    parse_optimization_switch,
     validate_specs,
 )
 from tools.benchkit.store import RunStore
@@ -365,8 +367,10 @@ def run_one_batch(
     log_stage: int = 6,
     log_note: str = "待填",
     experiment_id: str | None = None,
+    optimization: dict[str, Any] | None = None,
 ) -> list[RunRecord]:
     cfg.validate()
+    optimization = normalize_optimization(optimization)
     bench_dir = Path(bench_dir)
     store = RunStore(bench_dir)
     if llm is None:
@@ -497,6 +501,7 @@ def run_one_batch(
             environment=environment,
             repeat_index=0,
             repeat_count=cfg.repeats,
+            optimization=optimization,
         )
         store.save(record)
         records.append(record)
@@ -567,6 +572,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--profile-step", choices=("prefill", "decode"), default="prefill")
     parser.add_argument("--bench-dir", type=Path, default=Path("out/bench"))
     parser.add_argument("--experiment-id", default=None)
+    parser.add_argument("--optimization-module", default=None)
+    parser.add_argument("--optimization-variant", default=None)
+    parser.add_argument(
+        "--optimization-pair-id", "--ablation-id", dest="optimization_pair_id", default=None
+    )
+    parser.add_argument("--optimization-switch", default=None)
     parser.add_argument("--append-log", action="store_true")
     parser.add_argument("--log-path", type=Path, default=Path("experiments/log.md"))
     parser.add_argument("--log-stage", type=int, default=6)
@@ -631,6 +642,26 @@ def main(argv: list[str] | None = None) -> int:
             profile_step=args.profile_step,
         )
         cfg.validate()
+        optimization = None
+        if any(
+            value is not None
+            for value in (
+                args.optimization_module,
+                args.optimization_variant,
+                args.optimization_pair_id,
+                args.optimization_switch,
+            )
+        ):
+            raw: dict[str, Any] = {}
+            if args.optimization_module is not None:
+                raw["module"] = args.optimization_module
+            if args.optimization_variant is not None:
+                raw["variant"] = args.optimization_variant
+            if args.optimization_pair_id is not None:
+                raw["pair_id"] = args.optimization_pair_id
+            if args.optimization_switch is not None:
+                raw["switch"] = parse_optimization_switch(args.optimization_switch)
+            optimization = normalize_optimization(raw)
         records = run_one_batch(
             cfg,
             bench_dir=args.bench_dir,
@@ -639,6 +670,7 @@ def main(argv: list[str] | None = None) -> int:
             log_stage=args.log_stage,
             log_note=args.log_note,
             experiment_id=args.experiment_id,
+            optimization=optimization,
         )
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)

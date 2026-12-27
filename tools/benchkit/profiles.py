@@ -226,6 +226,7 @@ class Profile:
     repeats: int = 1
     tags: list[str] = field(default_factory=list)
     correctness: dict[str, Any] = field(default_factory=dict)
+    optimization: dict[str, Any] = field(default_factory=dict)
 
     @property
     def server(self) -> dict[str, Any]:
@@ -260,6 +261,7 @@ class Profile:
             repeats=int(data.get("repeats", 1)),
             tags=[str(tag) for tag in data.get("tags") or []],
             correctness=dict(data.get("correctness") or {}),
+            optimization=dict(data.get("optimization") or {}),
         )
         profile.validate()
         return profile
@@ -275,6 +277,10 @@ class Profile:
             raise ValueError(f"profile {self.name!r} is missing server.model / engine.model")
         if self.mode == "offline" and not self.engine.get("model"):
             raise ValueError(f"profile {self.name!r} is missing offline.model / engine.model")
+        if self.optimization:
+            from tools.benchkit.spec import normalize_optimization
+
+            normalize_optimization(self.optimization)
 
     def cases(self) -> list[dict[str, Any]]:
         """展开 workload 中的 list 字段为笛卡尔积负载矩阵。"""

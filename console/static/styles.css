@@ -755,3 +755,64 @@ pre.json-block {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* 优化 on/off 配对面板 */
+.optimization-pairs {
+  margin: 10px 0 14px;
+}
+
+.optimization-pairs-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.optimization-pairs-head h2 {
+  margin: 0;
+}
+
+.optimization-pair-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.optimization-pair-row:first-child {
+  border-top: none;
+}
+
+.optimization-pair-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.optimization-pair-title {
+  font-weight: 600;
+}
+
+.optimization-pair-variants {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.optimization-pair-variant {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.optimization-pair-run {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}

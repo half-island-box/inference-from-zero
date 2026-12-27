@@ -7,14 +7,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 2. 不要写太多繁杂注释，注释统一用中文，只在关键作用的代码进行注释
 3. 用户没有明确声明，不要自作主张进行改动和开发
 4. 涉及到hugging face的地方，统一替换成等效的modelscope代码
-5. 每实现一个新优化，必须按 [docs/gpu-validation-workflow.zh-CN.md](docs/gpu-validation-workflow.zh-CN.md) 执行 GPU 验证流程：Gate 0 预检 → Gate 1 正确性（GPU 测试、固定 prompt 对齐、开关 on/off 一致）→ Gate 2 性能 A/B（同环境同负载、重复实验、Compare 回归阈值与公平性检查）→ Gate 3 归因剖析 → Gate 4 归档记录；优化必须保留可关闭的开关，相关 GPU 验证/压测命令写到对应的执行方案处
+5. 每实现一个新优化，必须按 [docs/gpu-validation-workflow.zh-CN.md](docs/gpu-validation-workflow.zh-CN.md) 执行 GPU 验证流程：Gate 0 预检 → Gate 1 正确性（GPU 测试、固定 prompt 对齐、开关 on/off 一致）→ Gate 2 性能 A/B（同环境同负载、重复实验、Compare 回归阈值与公平性检查）→ Gate 3 归因剖析 → Gate 4 归档记录；优化必须保留可关闭的开关，相关 GPU 验证/压测命令写到对应的执行方案处, 验证命令尽量整理成一次性的nohup串行执行顺序
 
 ## 项目定位
 
 本仓库是**从零复现 mini-sglang 推理引擎**的工程，按 [reproduction-roadmap.zh-CN.md](reproduction-roadmap.zh-CN.md) 分 13 个阶段（阶段 0–12）推进。路线图是唯一的规格来源：每个阶段的目标、要实现的模块、验收标准、常见坑都在里面，动手前先读对应阶段。
 
 - **参考实现（只读）**：`/Users/bj/Coding/github/ai_infra/mini-sglang`（upstream `sgl-project/mini-sglang`，当前 `9a91cfa`）。其中 `docs/features.zh-CN.md`、`docs/structures.zh-CN.md`、`docs/reproduction-roadmap.zh-CN.md` 是本地未提交的中文文档。
-- **当前状态**：阶段 0 脚手架完成；阶段 1 最小生成器、阶段 2（`nn.Module`、KV Cache、批量前向、Paged Attention）、阶段 3（连续批处理、每请求采样、离线 LLM）、阶段 4（chunked prefill、`--sched-policy`）、阶段 5（radix 前缀缓存、`--cache-type`）、阶段 6（消息、ZMQ 多进程、Tokenizer/Detokenizer、OpenAI 兼容 API、shell）的代码与 CPU 测试完成。阶段 7 已接入 FlashInfer（`attention/fi.py`、支持 `page_size ∈ {1,16,32,64,128}`、`--attn fi|auto|prefill,decode`、`MINISGL_FLASHINFER_USE_TENSOR_CORES`）与 FlashAttention（`attention/fa.py`，基于 `sgl_kernel.flash_attn`、`--attn fa`、可与 FI 混用）；TensorRT-LLM 后端待补。阶段 8 已实现 CUDA Graph 代码与 CPU 测试：`engine/graph.py`（`GraphRunner` / `GraphCaptureBuffer`、decode 分桶 `pad_batch`、capture/replay）、`Engine` 的 dummy 请求与 dummy page、`fi` / `fa` / hybrid 后端静态 metadata 捕获与 replay 契约、Scheduler 先 `pad_batch` 再分配页、`--cuda-graph-max-bs` / `--cuda-graph-bs` 开关（默认 0 关闭；`torch` 参考后端开启时明确报错），`/stats`、`/api/engine` 与 bench schema v2 记录实际捕获桶；阶段 1–8 的 GPU 验收仍需在 GPU 主机上运行黄金基线对比、压测与 `tests/test_cuda_graph_gpu.py`。阶段 9 已实现重叠调度代码与 CPU 测试：`Scheduler` 增加 `ForwardInput` / `ForwardData`、`_prepare_batch` 冻结每轮输入与 `continues` 快照、`_forward` 在 engine stream 上 gather/forward/写回 token 并重记 copy_done event、`_process_last_data` 结果处理（`lazy_free_region`、EOS/中止在途 batch 的 deferred free）、`overlap_loop` / `normal_loop`、双 stream（`Engine.stream` + scheduler stream，CUDA Graph capture/replay 与 forward 同引擎流）；`serve_forever` 注入 `receive_messages` 驱动 overlap 循环；开关 `MINISGL_DISABLE_OVERLAP_SCHEDULING` / `--disable-overlap-scheduling` / LLM `disable_overlap_scheduling`（默认开启），`engine.scheduler.overlap_scheduling` 写入 `/stats`、`/api/engine` 与 bench schema v2；阶段 9 的 GPU 验收还需运行 `tests/test_overlap_scheduler_gpu.py` 与 roadmap 阶段 9 的 A/B 压测。Bench 闭环 P1–P3 已完成：P1 为 `tools/benchkit/` 数据协议、异步客户端、聚合指标、SQLite 落盘与 `scripts/bench_serving.py --record`；P2 为 `python/minisgl/metrics/` 统计埋点、`/stats` + `/metrics`、真实 usage（流式 `stream_options.include_usage`）与 `tools/benchkit/sampler.py` 压测采样；P3 为统一 runner/profile 矩阵/服务启停/基线对比/离线适配/稳态吞吐；P4 为 Web 控制台（`console/`：Runs 分页/删除、Detail、Compare，Compare 支持与 Runs 相同的筛选、可比较 candidate 过滤、数据属性/口径差异与实验聚合对比，Detail 展示 correctness outputs 与 profiler trace 下载；含 `out/**/golden.json` 与 `out/bench/*_hf.json` 只读适配与正确性对比；删除仅支持 bench_store 记录并同步清理 manifest/aggregate）。Bench schema v2 已完成：`tools/benchkit/spec.py` 强类型 workload/engine spec、四场景 profile、服务端 `/api/engine` 与扩展 `/stats`、请求级 cached tokens、p95/prompt/prefill/KV/显存 headroom/冷热前缀指标、控制台按引擎组件分组筛选与 Compare 组件差异/公平性提示。GPU 验证工具补齐已完成：重复聚合（aggregates + 方差提示）、实验 manifest/实验级 baseline 匹配、runner 正确性门禁（golden / serving-offline / outputs）、单 batch 微基准 `one_batch` 与 scheduler `/start_profile`/`/stop_profile` profiler 钩子，控制台支持实验聚合对比。方案见 `docs/bench-console-plan.zh-CN.md`、`docs/bench-engine-dimensions-plan.zh-CN.md` 与 `docs/gpu-validation-workflow.zh-CN.md`。
+- **当前状态**：阶段 0 脚手架完成；阶段 1 最小生成器、阶段 2（`nn.Module`、KV Cache、批量前向、Paged Attention）、阶段 3（连续批处理、每请求采样、离线 LLM）、阶段 4（chunked prefill、`--sched-policy`）、阶段 5（radix 前缀缓存、`--cache-type`）、阶段 6（消息、ZMQ 多进程、Tokenizer/Detokenizer、OpenAI 兼容 API、shell）的代码与 CPU 测试完成。阶段 7 已接入 FlashInfer（`attention/fi.py`、支持 `page_size ∈ {1,16,32,64,128}`、`--attn fi|auto|prefill,decode`、`MINISGL_FLASHINFER_USE_TENSOR_CORES`）与 FlashAttention（`attention/fa.py`，基于 `sgl_kernel.flash_attn`、`--attn fa`、可与 FI 混用）；TensorRT-LLM 后端待补。阶段 8 已实现 CUDA Graph 代码与 CPU 测试：`engine/graph.py`（`GraphRunner` / `GraphCaptureBuffer`、decode 分桶 `pad_batch`、capture/replay）、`Engine` 的 dummy 请求与 dummy page、`fi` / `fa` / hybrid 后端静态 metadata 捕获与 replay 契约、Scheduler 先 `pad_batch` 再分配页、`--cuda-graph-max-bs` / `--cuda-graph-bs` 开关（默认 0 关闭；`torch` 参考后端开启时明确报错），`/stats`、`/api/engine` 与 bench schema v2 记录实际捕获桶；阶段 1–8 的 GPU 验收仍需在 GPU 主机上运行黄金基线对比、压测与 `tests/test_cuda_graph_gpu.py`。阶段 9 已实现重叠调度代码与 CPU 测试：`Scheduler` 增加 `ForwardInput` / `ForwardData`、`_prepare_batch` 冻结每轮输入与 `continues` 快照、`_forward` 在 engine stream 上 gather/forward/写回 token 并重记 copy_done event、`_process_last_data` 结果处理（`lazy_free_region`、EOS/中止在途 batch 的 deferred free）、`overlap_loop` / `normal_loop`、双 stream（`Engine.stream` + scheduler stream，CUDA Graph capture/replay 与 forward 同引擎流）；`serve_forever` 注入 `receive_messages` 驱动 overlap 循环；开关 `MINISGL_DISABLE_OVERLAP_SCHEDULING` / `--disable-overlap-scheduling` / LLM `disable_overlap_scheduling`（默认开启），`engine.scheduler.overlap_scheduling` 写入 `/stats`、`/api/engine` 与 bench schema v2；阶段 9 的 GPU 验收还需运行 `tests/test_overlap_scheduler_gpu.py` 与 roadmap 阶段 9 的 A/B 压测。Bench 闭环 P1–P3 已完成：P1 为 `tools/benchkit/` 数据协议、异步客户端、聚合指标、SQLite 落盘与 `scripts/bench_serving.py --record`；P2 为 `python/minisgl/metrics/` 统计埋点、`/stats` + `/metrics`、真实 usage（流式 `stream_options.include_usage`）与 `tools/benchkit/sampler.py` 压测采样；P3 为统一 runner/profile 矩阵/服务启停/基线对比/离线适配/稳态吞吐；P4 为 Web 控制台（`console/`：Runs 分页/删除、Detail、Compare，Compare 支持与 Runs 相同的筛选、可比较 candidate 过滤、数据属性/口径差异与实验聚合对比，Detail 展示 correctness outputs 与 profiler trace 下载；含 `out/**/golden.json` 与 `out/bench/*_hf.json` 只读适配与正确性对比；删除仅支持 bench_store 记录并同步清理 manifest/aggregate）。Bench schema v2 已完成：`tools/benchkit/spec.py` 强类型 workload/engine spec、四场景 profile、服务端 `/api/engine` 与扩展 `/stats`、请求级 cached tokens、p95/prompt/prefill/KV/显存 headroom/冷热前缀指标、控制台按引擎组件分组筛选与 Compare 组件差异/公平性提示；新增优化模块元数据（`optimization.module/variant/pair_id/switch`、runner `--optimization-*` 参数、控制台优化模块/变体/配对组筛选与 `/api/optimization_pairs` on/off 一键配对对比）。GPU 验证工具补齐已完成：重复聚合（aggregates + 方差提示）、实验 manifest/实验级 baseline 匹配、runner 正确性门禁（golden / serving-offline / outputs）、单 batch 微基准 `one_batch` 与 scheduler `/start_profile`/`/stop_profile` profiler 钩子，控制台支持实验聚合对比。方案见 `docs/bench-console-plan.zh-CN.md`、`docs/bench-engine-dimensions-plan.zh-CN.md` 与 `docs/gpu-validation-workflow.zh-CN.md`。
 - 代码应写在**本仓库**；参考仓库只用于卡住后对照接口和关键函数，不要整段搬运。先自己写，再 diff。
 
 ## 运行环境
@@ -112,6 +112,9 @@ tests/test_bench_correctness.py # GPU 验证补齐：golden / serving-offline / 
 tests/test_bench_one_batch.py  # GPU 验证补齐：固定形状单 batch 微基准与 trace（CPU）
 tests/test_scheduler_profiler.py # GPU 验证补齐：scheduler profiler / profile 消息与接口（CPU）
 tests/test_console_experiments.py # 控制台实验聚合 API 与输出级正确性对比（CPU）
+tests/test_bench_optimization.py # 优化模块元数据（module/variant/pair_id/switch）与配对（CPU）
+tests/test_console_optimization.py # 控制台优化模块筛选、配对 API 与 Compare 差异（CPU）
+tests/test_console_pagination_delete.py # 控制台分页、删除记录与 profiler trace 下载（CPU）
 tools/benchkit/adapters.py     # P4 legacy JSON 适配器（golden/paged/continuous/bench-hf）
 console/                       # P4 只读 Web 控制台（server.py + catalog.py + static/ 单页前端）
 docs/bench-console-plan.zh-CN.md # Bench 闭环与 Web 控制台方案
@@ -174,7 +177,7 @@ python scripts/compare_serving.py --base-url http://127.0.0.1:1919 \
     --offline-model Qwen/Qwen3-0.6B --device cuda:1 --max-tokens 16 \
     --limit 20 --concurrency 20 --append-log --log-stage 6
 # Bench 闭环 P1–P3：统一 runner（启停服务 / 矩阵 / 基线对比 / 离线 / 追加实验日志）
-python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \
+python -m tools.benchkit.runner --profile smoke --bench-dir out/bench --cuda-device 7 \
     --baseline latest --append-log --log-stage 6 --log-note "P3 smoke"
 python -m tools.benchkit.runner --profile matrix --append-log --log-stage 6
 python -m tools.benchkit.runner --profile offline --mode offline \
@@ -187,9 +190,14 @@ python -m tools.benchkit.runner --profile prefix_cache --append-log --log-stage 
 python -m tools.benchkit.compare --bench-dir out/bench --baseline latest --candidate <run_id>
 # GPU 验证工具补齐：重复聚合 / 实验级 baseline / 正确性门禁 / one_batch / profiler
 python -m tools.benchkit.runner --profile interactive --experiment-id exp-base \
-    --repeats 3 --append-log --log-stage 6
+    --repeats 3 --optimization-module overlap_scheduling --optimization-variant off \
+    --optimization-pair-id overlap-pair --optimization-switch disable_overlap_scheduling=true \
+    --append-log --log-stage 6
 python -m tools.benchkit.runner --profile interactive --experiment-id exp-cand \
-    --baseline-experiment exp-base --repeats 3 --append-log --log-stage 6
+    --baseline-experiment exp-base --repeats 3 --optimization-module overlap_scheduling \
+    --optimization-variant on --optimization-pair-id overlap-pair \
+    --optimization-switch disable_overlap_scheduling=false \
+    --append-log --log-stage 6
 python -m tools.benchkit.runner --profile offline --correctness-check golden \
     --correctness-golden-path out/golden/Qwen__Qwen3-0.6B/golden.json \
     --append-log --log-stage 6
@@ -201,7 +209,7 @@ python -m tools.benchkit.one_batch --model Qwen/Qwen3-0.6B --device cuda:1 \
     --attn fi --batch-sizes 1,4,16,32 --input-len 1024 --output-len 32 \
     --repeat 3 --profile-trace-dir out/profiles --append-log --log-stage 6
 python -m tools.benchkit.compare --bench-dir out/bench --list-experiments
-python -m tools.benchkit.compare --bench-dir out/bench \
+python -m tools.benchkit.compare --bench-dir out/bench --cuda-device 7 \
     --baseline-experiment exp-base --candidate-experiment exp-cand --append-log --log-stage 6
 curl -X POST http://127.0.0.1:1919/start_profile -H 'Content-Type: application/json' \
     -d '{"trace_dir":"out/profiles"}'
@@ -227,6 +235,8 @@ pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
        tests/test_bench_repeats.py tests/test_bench_experiments.py \
        tests/test_bench_correctness.py tests/test_bench_one_batch.py \
        tests/test_scheduler_profiler.py tests/test_console_experiments.py \
+       tests/test_bench_optimization.py tests/test_console_optimization.py \
+       tests/test_console_pagination_delete.py \
        tests/test_console_api.py tests/test_console_adapters.py -q
 # 阶段 6 CPU 单测（消息 / tokenizer / ZMQ / frontend / Scheduler 回调）
 pytest tests/test_message.py tests/test_tokenize.py tests/test_detokenize.py \
@@ -244,7 +254,7 @@ python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --page-size 128 \
     --append-log --log-stage 7
 # 阶段 8 CUDA Graph（默认 --cuda-graph-max-bs 0 关闭；需 --attn fi / fa 或解码侧为它们的混合后端）
 pytest tests/test_cuda_graph.py -q
-CUDA_VISIBLE_DEVICES=1 pytest tests/test_cuda_graph_gpu.py -m gpu -q
+CUDA_VISIBLE_DEVICES=7 pytest tests/test_cuda_graph_gpu.py -m gpu -q
 python scripts/generate_continuous.py --model Qwen/Qwen3-0.6B --device cuda:1 \
     --page-size 16 --num-pages 512 --attn fi --cuda-graph-max-bs 32 \
     --bench-num-requests 32 --bench-input-len 512 --bench-output-len 32 \
@@ -254,13 +264,13 @@ python -m minisgl --model Qwen/Qwen3-0.6B --device cuda:1 --page-size 16 \
     --max-running-requests 50 --port 1919
 # 阶段 9 重叠调度（默认开启；--disable-overlap-scheduling 或 MINISGL_DISABLE_OVERLAP_SCHEDULING=1 关闭）
 pytest tests/test_overlap_scheduler.py -q
-CUDA_VISIBLE_DEVICES=1 pytest tests/test_overlap_scheduler_gpu.py -m gpu -q
-python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench \
+CUDA_VISIBLE_DEVICES=7 pytest tests/test_overlap_scheduler_gpu.py -m gpu -q
+python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench --cuda-device 7 \
     --attn fi --page-size 16 --num-pages 2048 --max-running-requests 32 \
     --num-requests 32 --input-len 512 --output-len 32 --warmup 1 --repeats 3 \
     --disable-overlap-scheduling --experiment-id exp-stage9-off-b32 --run-label overlap-off \
     --append-log --log-stage 9 --log-note "阶段 9 离线 batch=32 overlap off"
-python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench \
+python -m tools.benchkit.runner --profile offline --mode offline --bench-dir out/bench --cuda-device 7 \
     --attn fi --page-size 16 --num-pages 2048 --max-running-requests 32 \
     --num-requests 32 --input-len 512 --output-len 32 --warmup 1 --repeats 3 \
     --experiment-id exp-stage9-on-b32 --run-label overlap-on \

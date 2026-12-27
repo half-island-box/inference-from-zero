@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from tools.benchkit import experiments as experiments_mod
 from tools.benchkit.adapters import (
@@ -37,6 +37,25 @@ class ConsoleCatalog:
         item["source_path"] = row.get("artifact_dir") or f"runs/{row.get('run_id')}"
         item["repeat_index"] = row.get("repeat_index") or 0
         item["repeat_count"] = row.get("repeat_count") or 1
+        module = row.get("optimization_module")
+        item["optimization_module"] = module
+        item["optimization_variant"] = row.get("optimization_variant")
+        item["optimization_pair_id"] = row.get("optimization_pair_id")
+        item["optimization_switch_key"] = row.get("optimization_switch_key")
+        item["optimization_switch_value"] = row.get("optimization_switch_value")
+        item["optimization"] = (
+            {
+                "module": module,
+                "variant": row.get("optimization_variant"),
+                "pair_id": row.get("optimization_pair_id"),
+                "switch": {
+                    "key": row.get("optimization_switch_key"),
+                    "value": row.get("optimization_switch_value"),
+                },
+            }
+            if module
+            else None
+        )
         item["capabilities"] = {
             "timing": "full",
             "correctness": False,
@@ -72,6 +91,11 @@ class ConsoleCatalog:
             "memory_ratio",
             "num_pages",
             "token_capacity",
+            "optimization_module",
+            "optimization_variant",
+            "optimization_pair_id",
+            "optimization_switch_key",
+            "optimization_switch_value",
         )
         field_map = {"commit": "git_commit", "kind": "artifact_kind"}
         for key in exact_keys:
@@ -151,6 +175,11 @@ class ConsoleCatalog:
         memory_ratio_max: float | None = None,
         num_pages: int | None = None,
         token_capacity: int | None = None,
+        optimization_module: str | None = None,
+        optimization_variant: str | None = None,
+        optimization_pair_id: str | None = None,
+        optimization_switch_key: str | None = None,
+        optimization_switch_value: str | None = None,
         limit: int | None = 200,
     ) -> list[dict[str, Any]]:
         filters: dict[str, Any] = {
@@ -186,6 +215,11 @@ class ConsoleCatalog:
             "memory_ratio_max": memory_ratio_max,
             "num_pages": num_pages,
             "token_capacity": token_capacity,
+            "optimization_module": optimization_module,
+            "optimization_variant": optimization_variant,
+            "optimization_pair_id": optimization_pair_id,
+            "optimization_switch_key": optimization_switch_key,
+            "optimization_switch_value": optimization_switch_value,
         }
         rows: list[dict[str, Any]] = []
         if source in (None, "bench_store") and self.has_store:
@@ -221,6 +255,11 @@ class ConsoleCatalog:
                 memory_ratio_max=memory_ratio_max,
                 num_pages=num_pages,
                 token_capacity=token_capacity,
+                optimization_module=optimization_module,
+                optimization_variant=optimization_variant,
+                optimization_pair_id=optimization_pair_id,
+                optimization_switch_key=optimization_switch_key,
+                optimization_switch_value=optimization_switch_value,
                 limit=None,
             )
             for row in store_rows:
@@ -319,6 +358,12 @@ class ConsoleCatalog:
             return None
         path = Path(str(trace.get("path"))).expanduser()
         return path if path.is_file() else None
+
+    def optimization_pairs(self, filters: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
+        kwargs = dict(filters or {})
+        kwargs["limit"] = None
+        rows = self.list_runs(**kwargs)
+        return experiments_mod.group_optimization_pairs(rows)
 
     def list_experiments(self) -> list[dict[str, Any]]:
         if not self.has_store:
