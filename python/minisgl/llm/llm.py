@@ -79,6 +79,8 @@ class LLM:
         explicit_num_pages = num_pages
         if num_pages is None:
             if self.device.type == "cuda":
+                with torch.cuda.device(self.device):
+                    torch.cuda.empty_cache()
                 free_bytes = _free_memory_bytes(self.device)
                 num_pages = Engine.num_pages_for(
                     model_config,
@@ -186,19 +188,16 @@ class LLM:
         hf_config = transformers.AutoConfig.from_pretrained(path)
         config = ModelConfig.from_hf(hf_config)
         model = create_model(config, device="meta", dtype=dtype, rope_device=device)
-        load_model_weights(
-            model,
-            dict(
-                load_weight(
-                    path,
-                    device=device,
-                    dtype=dtype,
-                    model_source=model_source,
-                    tie_word_embeddings=config.tie_word_embeddings,
-                )
-            ),
-            dtype=dtype,
-            assign=True,
+        weights = dict(
+            load_weight(
+                path,
+                device=device,
+                dtype=dtype,
+                model_source=model_source,
+                tie_word_embeddings=config.tie_word_embeddings,
+            )
         )
+        load_model_weights(model, weights, dtype=dtype, assign=True)
+        del weights
         tokenizer = transformers.AutoTokenizer.from_pretrained(path)
         return model, config, path, tokenizer

@@ -16,6 +16,7 @@ _TOKEN_PREVIEW_LIMIT = 24
 _DEFAULT_VOCAB_SIZE = 151936
 _MODEL_VOCAB_SIZES = {
     "Qwen/Qwen3-0.6B": 151936,
+    "Qwen/Qwen3-8B": 151936,
 }
 # 控制台只下载 tokenizer 相关文件，避免把模型权重拉到本地
 _TOKENIZER_ALLOW_PATTERNS = (

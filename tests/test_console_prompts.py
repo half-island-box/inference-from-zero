@@ -351,3 +351,7 @@ def test_frontend_prompt_hover_and_modal_assets() -> None:
     assert "prompt-tooltip" in js
     assert ".tooltip.prompt-tooltip" in css
     assert ".modal-panel" in css
+
+
+def test_qwen3_8b_vocab_size_registered() -> None:
+    assert prompts_mod._MODEL_VOCAB_SIZES["Qwen/Qwen3-8B"] == 151936
