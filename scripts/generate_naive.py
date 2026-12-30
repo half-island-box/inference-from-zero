@@ -43,6 +43,7 @@ from minisgl.models import (
     BaseLLMModel,
     ModelConfig,
     create_model,
+    load_model_weights,
     load_weight,
     resolve_model_path,
 )
@@ -113,16 +114,18 @@ def load_model(args: argparse.Namespace) -> tuple[BaseLLMModel, ModelConfig, str
     path = resolve_model_path(args.model, args.model_source)
     hf_config = AutoConfig.from_pretrained(path)
     config = ModelConfig.from_hf(hf_config)
-    model = create_model(config, device=args.device, dtype=dtype)
+    model = create_model(config, device="meta", dtype=dtype, rope_device=args.device)
     state = dict(
         load_weight(
             path,
             device=args.device,
             dtype=dtype,
+            model_source=args.model_source,
             tie_word_embeddings=config.tie_word_embeddings,
         )
     )
-    model.load_state_dict(state)
+    load_model_weights(model, state, dtype=dtype, assign=True)
+    del state
     return model, config, path, hf_config
 
 
