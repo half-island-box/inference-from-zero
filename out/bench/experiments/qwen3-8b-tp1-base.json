@@ -1,0 +1,58 @@
+{
+  "experiment_id": "qwen3-8b-tp1-base",
+  "created_at": "2026-12-30T13:24:20Z",
+  "profile": "interactive",
+  "description": "交互式场景：并发 1，prompt≈1K，output=256",
+  "mode": "serving",
+  "label": "interactive",
+  "tags": [
+    "interactive",
+    "baseline",
+    "profile:interactive"
+  ],
+  "git_commit": "d62ef7a (dirty)",
+  "model": "Qwen/Qwen3-8B",
+  "repeats": 3,
+  "engine_config": {
+    "model": "Qwen/Qwen3-8B",
+    "model_source": "modelscope",
+    "device": "cuda:1",
+    "dtype": "bfloat16",
+    "page_size": 16,
+    "cache_type": "radix",
+    "max_running_requests": 32,
+    "port": 1919,
+    "stats_interval": 0.2,
+    "attention_backend": "fi",
+    "max_extend_tokens": 2048,
+    "cuda_graph_max_bs": 32,
+    "memory_ratio": 0.55
+  },
+  "workload": {
+    "scenario": "interactive",
+    "num_requests": 20,
+    "concurrency": 1,
+    "input_len": 1024,
+    "output_len": 256,
+    "warmup": 1,
+    "exact_input": true,
+    "slo": {
+      "ttft": 1000.0,
+      "tpot": 50.0,
+      "e2el": 20000.0
+    },
+    "sample_interval": 0.2
+  },
+  "case_ids": [
+    "c1-in1024-out256-n20"
+  ],
+  "run_ids": [
+    "20261230T132420Z-d62ef7a-interactive-c1-in1024-out256-n20-sp0-seed0-r0",
+    "20261230T132724Z-d62ef7a-interactive-c1-in1024-out256-n20-sp0-seed0-r1",
+    "20261230T133029Z-d62ef7a-interactive-c1-in1024-out256-n20-sp0-seed0-r2"
+  ],
+  "baseline_experiment_id": null,
+  "baseline_selector": null,
+  "notes": "Qwen3-8B TP=1 baseline: interactive",
+  "optimization": null
+}

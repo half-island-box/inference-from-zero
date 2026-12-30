@@ -1,0 +1,19 @@
+nohup: 忽略输入
+=== [1/5] interactive ===
+Wed 30 Dec 2026 09:20:23 PM CST
+2026-12-30 21:21:01,595 | INFO    | modelscope_hub.download | Downloading 16 files from Qwen/Qwen3-8B@master
+Downloading:   0%|          | 0/16 [00:00<?, ?file/s]Downloading:  50%|█████     | 8/16 [00:09<00:09,  1.22s/file]Downloading:  56%|█████▋    | 9/16 [00:11<00:09,  1.36s/file]Downloading:  94%|█████████▍| 15/16 [00:12<00:00,  1.62file/s]Downloading: 100%|██████████| 16/16 [00:13<00:00,  1.18file/s]
+[serving] run_id=20261230T132420Z-d62ef7a-interactive-c1-in1024-out256-n20-sp0-seed0-r0 scenario=interactive ok=20 failed=0 TTFT p50=379.9ms p95=392.9ms p99=401.4ms ITL p50=32.5ms p99=43.9ms tput=29.2 tok/s steady=n/a tok/s peak_mem=20.34 GB goodput=100.0%
+[serving] run_id=20261230T132724Z-d62ef7a-interactive-c1-in1024-out256-n20-sp0-seed0-r1 scenario=interactive ok=20 failed=0 TTFT p50=62.8ms p95=67.8ms p99=68.4ms ITL p50=34.2ms p99=45.1ms tput=29.3 tok/s steady=n/a tok/s peak_mem=20.34 GB goodput=100.0%
+[serving] run_id=20261230T133029Z-d62ef7a-interactive-c1-in1024-out256-n20-sp0-seed0-r2 scenario=interactive ok=20 failed=0 TTFT p50=61.1ms p95=64.4ms p99=68.3ms ITL p50=34.3ms p99=45.3ms tput=29.2 tok/s steady=n/a tok/s peak_mem=20.34 GB goodput=100.0%
+[aggregate] case=c1-in1024-out256-n20 n=3 success=3 failed=0 TTFT p95=67.82ms output_tput=29.22 tok/s ttft_cv=107.8% variance_warnings=ttft_ms.p50 cv=109.3%;ttft_ms.p95 cv=107.8%;ttft_ms.p99 cv=107.2%
+=== [2/5] one_batch (1,4,8,16) ===
+Wed 30 Dec 2026 09:30:34 PM CST
+2026-12-30 21:30:46,468 | INFO    | modelscope_hub.download | Downloading 16 files from Qwen/Qwen3-8B@master
+Downloading:   0%|          | 0/16 [00:00<?, ?file/s]Downloading:  50%|█████     | 8/16 [00:23<00:23,  2.97s/file]Downloading:  56%|█████▋    | 9/16 [00:30<00:24,  3.50s/file]Downloading:  88%|████████▊ | 14/16 [00:44<00:06,  3.13s/file]Downloading:  94%|█████████▍| 15/16 [00:45<00:02,  2.92s/file]Downloading: 100%|██████████| 16/16 [01:00<00:00,  4.81s/file]Downloading: 100%|██████████| 16/16 [01:00<00:00,  3.80s/file]
+2026-12-30 21:31:58,615 INFO minisgl.engine.graph: Capturing CUDA graphs: bs=[1, 2, 4, 8, 16, 24, 32], free memory before capture=3.42 GiB
+2026-12-30 21:32:01,316 INFO minisgl.engine.graph: CUDA graph capture done: captured=[1, 2, 4, 8, 16, 24, 32], free memory after capture=3.21 GiB
+error: CUDA out of memory. Tried to allocate 2.93 GiB. GPU 1 has a total capacity of 23.57 GiB of which 2.92 GiB is free. Including non-PyTorch memory, this process has 20.63 GiB memory in use. Of the allocated memory 19.94 GiB is allocated by PyTorch, with 24.00 MiB allocated in private pools (e.g., CUDA Graphs), and 239.16 MiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://docs.pytorch.org/docs/stable/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf)
+[one_batch] batch=1 prefill_ms median=354.217 p95=361.767 prefill_tok_s=2890.9 decode_step_ms median=29.871 p95=36.792 decode_tok_s=33.5 verified=True
+[one_batch] batch=4 prefill_ms median=1050.173 p95=1052.105 prefill_tok_s=3900.3 decode_step_ms median=30.138 p95=39.690 decode_tok_s=132.7 verified=True
+[one_batch] batch=8 prefill_ms median=1390.754 p95=1394.487 prefill_tok_s=5890.3 decode_step_ms median=32.305 p95=42.131 decode_tok_s=247.6 verified=True
