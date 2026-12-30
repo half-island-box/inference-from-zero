@@ -684,7 +684,7 @@ flowchart LR
   - 延迟分位分组柱状图（p50/p90/p99 × TTFT/ITL/TPOT/E2EL）；
   - 服务端时序折线图（running/waiting 队列、KV 已用/缓存页、显存、前缀缓存命中率；无采样时显示空态）；
   - 请求散点图（输入 tokens vs TTFT，成功/失败双系列，最近点 hover）；
-  - 配置快照 JSON、正确性 JSON、请求明细表（最多展示前 300 条，显示 ITL 中位数等）；
+  - 配置快照 JSON、正确性 JSON、请求明细表（最多展示前 300 条，显示 ITL 中位数等；悬停请求行查看 prompt 预览，点击行打开完整请求详情：完整 prompt / token ids、请求指标、ITL 逐步耗时与原始 JSON）；
 - **Compare 视图**：顶部提供与 Runs 相同的筛选行（模型 / Label / Mode / 来源 / 类型 / Tag / Commit），筛选结果实时更新 baseline/candidate 下拉框与数量提示；candidate 仅列出与 baseline 同模型且在 timing 或 token 输出维度可比较的条目，支持交换按钮；选择 baseline/candidate 与延迟/吞吐阈值 → 调 `/api/compare` → PASS/FAIL 结论、对比模式徽标、回归指标徽标（图标+文字，不单靠颜色）、数据属性差异卡片（模型 / Label / Mode / 来源 / 类型逐项对比，标注一致/不同，并给出 timing 与推导指标的口径差异提示）、延迟（ms）与吞吐（tok/s）对比柱状图（两个独立坐标轴图表，避免混单位）、完整指标对比表（Baseline/Candidate/Delta/Delta%/状态）、配置差异表、正确性对比卡片与双方正确性 JSON；
 - **图表规范（dataviz）**：采用验证过的默认分类色板（浅色 `#257de0/#f47230/#00b894`，深色 `#338ced/#e76624/#00a888`，三系列全对通过 CVD 校验）；亮色低对比槽位通过图例文字、tooltip 与每个图表的「数据表」折叠表格提供 relief；单系列不显示图例；同一图表仅一个 y 轴；2px 折线、4px 圆角柱顶、柱间 2px 间隙、点标记表面描边；所有图表带 hover tooltip / 最近点高亮，并附可展开数据表；浅色/深色主题由 CSS 变量与 `prefers-color-scheme` 切换；
 - **安全**：所有来自后端的文本（run_id、tag、错误信息、配置值）通过 `textContent` / `createTextNode` 插入 DOM，不拼接 innerHTML。
@@ -752,16 +752,26 @@ flowchart LR
 - Detail：顶部适配提示条；`golden` 隐藏时延图表仅显示提示/Cases；`paged` 展示 decode 步耗时图；有 timing 的 legacy 展示分位/散点与「推导」标注；新增 Cases 表、Logits 文件卡（路径+大小）；无请求数据时不渲染空「请求明细」；
 - Compare：新增「正确性对比」卡片（匹配数、差异 case 表、缺失 case）；`timing_comparable=false` 时隐藏性能图/指标表并提示仅展示正确性；原有性能对比与配置差异保留。
 
-### 9.5 P4 测试
+### 9.5 请求 Prompt 还原（方案 A，只读）
+
+控制台不修改 run 产物，按请求 `index` 按需还原 prompt：
+
+- API：`GET /api/runs/{run_id}` 在每个 request 上附加 `prompt_source`（`artifact` / `derived` / `lazy` / `unavailable`）、`prompt_kind`、`prompt_preview`、`prompt_chars`、`prompt_token_count`、`prompt_reason`；`GET /api/runs/{run_id}/requests/{index}/prompt` 返回完整 `prompt` 或 `token_ids`、`source`、`reason`。
+- 还原顺序：产物 request 自带 prompt → legacy `cases[index].prompt`（无 prompt 时回退 `input_ids`）→ 按 `config.bench` 重建：普通 serving 调用 `make_text_prompts`，`exact_input` 调用 `make_exact_chat_prompt(tokenizer, ..., seed+index)` 并懒加载 tokenizer（`PromptResolver` 缓存 tokenizer、失败原因与派生结果），旧 `bench_serving` 配置回退 `make_prompt(input_len)`，offline 重建 `make_token_prompts` token ids；配置不足或 tokenizer 不可用时返回 `unavailable` 与原因。
+- 详情列表对 `exact_input` 标记 `lazy`，避免打开详情就触发 tokenizer 加载与全部请求重建；悬停时前端按需请求接口并缓存结果（`state.promptCache`）。offline 展示 token ids，不伪造成文本。
+- 前端：`#request-modal` 展示完整请求详情，悬停 tooltip 复用 `#tooltip` 并加宽；所有服务端文本仍通过 `textContent` 插入。
+
+### 9.6 P4 测试
 
 | 测试文件 | 覆盖范围 |
 | --- | --- |
 | `tests/test_console_api.py` | `/api/health`、`/api/runs` 过滤（含 source/kind）与 limit、`/api/runs/{id}` 详情/404、`/api/compare` 阈值/不兼容/404/422、legacy JSON 列表/详情/正确性对比、空 `bench_dir` 只读、静态资源、HTML↔JS DOM id 一致性、`node --check` 语法、CLI 参数 |
 | `tests/test_console_adapters.py` | golden/paged/continuous/bench-hf 适配、指标推导与占位、`capabilities`、logits 只 stat、稳定 id、缓存、非法 JSON 忽略、`compare_cases`/`compare_artifacts` 各模式 |
+| `tests/test_console_prompts.py` | serving 文本/共享前缀/seed 还原、旧 bench_serving 回退、exact_input 懒加载与 tokenizer 不可用、offline token ids、legacy cases prompt/input_ids、缺失配置、前端悬停/详情资源 |
 
 ```bash
 # CPU：控制台测试（含 legacy 适配器 / 假数据 API / 前端语法与 DOM id 校验）
-pytest tests/test_console_adapters.py tests/test_console_api.py -q
+pytest tests/test_console_adapters.py tests/test_console_api.py tests/test_console_prompts.py -q
 
 # GPU 主机或本地：生成示例 run -> 启动控制台预览
 python -m tools.benchkit.runner --profile smoke --bench-dir out/bench \

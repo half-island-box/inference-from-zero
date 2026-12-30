@@ -10,6 +10,8 @@ import pytest
 from tools.benchkit import experiments, runner
 from tools.benchkit.schema import MetricSummary, RunMeta, RunRecord
 from tools.benchkit.spec import (
+    flatten_optimization,
+    infer_optimization,
     normalize_optimization,
     parse_optimization_switch,
 )
@@ -465,3 +467,140 @@ def test_profile_validation_rejects_invalid_optimization() -> None:
                 "optimization": {"variant": "on"},
             }
         )
+
+
+def test_infer_optimization_from_legacy_runs() -> None:
+    # 旧阶段 9 run：label=overlap-off，experiment_id 自带 -off/-on
+    inferred = infer_optimization(
+        {
+            "label": "overlap-off",
+            "experiment_id": "exp-stage9-cs-off",
+            "overlap_scheduling": 0,
+            "cuda_graph_enabled": None,
+        }
+    )
+    assert inferred == {
+        "module": "overlap_scheduling",
+        "variant": "off",
+        "pair_id": "stage9-cs",
+        "switch": {"key": "disable_overlap_scheduling", "value": True},
+    }
+    assert flatten_optimization(inferred) == {
+        "optimization_module": "overlap_scheduling",
+        "optimization_variant": "off",
+        "optimization_pair_id": "stage9-cs",
+        "optimization_switch_key": "disable_overlap_scheduling",
+        "optimization_switch_value": "true",
+    }
+
+    # 旧阶段 8 run：label=graph-on，switch 由 cuda_graph 维度推断
+    graph = infer_optimization(
+        {
+            "label": "graph-on",
+            "experiment_id": "exp-stage8-on-b32",
+            "overlap_scheduling": None,
+            "cuda_graph_enabled": 1,
+        }
+    )
+    assert graph == {
+        "module": "cuda_graph",
+        "variant": "on",
+        "pair_id": "stage8-b32",
+        "switch": {"key": "cuda_graph_enabled", "value": True},
+    }
+
+    # 旧 one_batch run：label=one_batch，实验 id 带 -on/-off 且引擎维度可判断模块
+    one_batch_inferred = infer_optimization(
+        {
+            "label": "one_batch",
+            "experiment_id": "exp-stage8-ob-off",
+            "overlap_scheduling": None,
+            "cuda_graph_enabled": 0,
+        }
+    )
+    assert one_batch_inferred == {
+        "module": "cuda_graph",
+        "variant": "off",
+        "pair_id": "stage8-ob",
+        "switch": {"key": "cuda_graph_enabled", "value": False},
+    }
+
+    # 通用标签 custom-off -> module custom
+    custom = infer_optimization(
+        {
+            "label": "custom-off",
+            "experiment_id": "exp-custom-off",
+            "overlap_scheduling": 1,
+            "cuda_graph_enabled": 0,
+        }
+    )
+    assert custom is not None
+    assert custom["module"] == "custom"
+    assert custom["variant"] == "off"
+    assert custom["pair_id"] == "custom"
+
+    # 普通 run 没有 on/off 线索，不应被错误推断
+    assert infer_optimization({"label": "interactive", "experiment_id": "exp-123"}) is None
+    assert infer_optimization({"label": "serving", "overlap_scheduling": 1}) is None
+    # 已有显式元数据不覆盖
+    assert (
+        infer_optimization(
+            {
+                "optimization_module": "overlap_scheduling",
+                "label": "overlap-on",
+                "experiment_id": "exp-stage9-on-cs",
+            }
+        )
+        is None
+    )
+
+
+def test_group_optimization_pairs_supports_legacy_rows() -> None:
+    def legacy_row(
+        run_id: str, label: str, experiment_id: str, *, overlap: int, created: str
+    ) -> dict:
+        return {
+            "run_id": run_id,
+            "created_at": created,
+            "label": label,
+            "experiment_id": experiment_id,
+            "case_id": "concurrency_1",
+            "model": "m",
+            "mode": "serving",
+            "repeat_index": 0,
+            "repeat_count": 1,
+            "optimization_module": None,
+            "optimization_variant": None,
+            "optimization_pair_id": None,
+            "overlap_scheduling": overlap,
+            "cuda_graph_enabled": None,
+            "ttft_p50_ms": 10.0,
+            "output_throughput_tok_s": 100.0,
+        }
+
+    rows = [
+        legacy_row(
+            "old-off",
+            "overlap-off",
+            "exp-stage9-cs-off",
+            overlap=0,
+            created="2026-12-25T16:40:00Z",
+        ),
+        legacy_row(
+            "old-on",
+            "overlap-on",
+            "exp-stage9-cs-on",
+            overlap=1,
+            created="2026-12-25T16:45:00Z",
+        ),
+    ]
+    pairs = experiments.group_optimization_pairs(rows)
+    assert len(pairs) == 1
+    pair = pairs[0]
+    assert pair["module"] == "overlap_scheduling"
+    assert pair["pair_id"] == "stage9-cs"
+    assert pair["inferred"] is True
+    assert pair["comparable"] is True
+    assert pair["suggested_baseline_run_id"] == "old-off"
+    assert pair["suggested_candidate_run_id"] == "old-on"
+    assert [variant["variant"] for variant in pair["variants"]] == ["off", "on"]

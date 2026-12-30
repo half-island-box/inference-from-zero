@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Mapping, Sequence
 
@@ -423,6 +425,167 @@ def normalize_optimization(
     if not spec.active:
         return None
     return spec.to_dict()
+
+
+_OPTIMIZATION_VARIANT_TOKENS = ("on", "off")
+_OPTIMIZATION_MODULE_ALIASES = {
+    "overlap": "overlap_scheduling",
+    "overlap_scheduling": "overlap_scheduling",
+    "overlapscheduling": "overlap_scheduling",
+    "graph": "cuda_graph",
+    "cuda_graph": "cuda_graph",
+    "cudagraph": "cuda_graph",
+    "cg": "cuda_graph",
+    "radix": "prefix_cache",
+    "prefix": "prefix_cache",
+    "prefix_cache": "prefix_cache",
+}
+_EXPERIMENT_STOP_TOKENS = {"exp", "srv", "cs", "ob", "onebatch", "one_batch"}
+_STAGE_TOKEN_RE = re.compile(r"^(?:stage\d+|b\d+|v\d+|r\d+)$")
+
+
+def _name_tokens(text: str) -> list[str]:
+    return [token for token in re.split(r"[-_\s]+", text.strip().lower()) if token]
+
+
+def _label_variant(label: str) -> tuple[str, str]:
+    tokens = _name_tokens(label)
+    if len(tokens) >= 2 and tokens[-1] in _OPTIMIZATION_VARIANT_TOKENS:
+        return "-".join(tokens[:-1]), tokens[-1]
+    return "", ""
+
+
+def _experiment_variant(experiment_id: str) -> tuple[str, str, list[str]]:
+    tokens = _name_tokens(experiment_id)
+    variant = ""
+    pair_tokens: list[str] = []
+    base_tokens: list[str] = []
+    for token in tokens:
+        if not variant and token in _OPTIMIZATION_VARIANT_TOKENS:
+            variant = token
+            continue
+        base_tokens.append(token)
+        pair_tokens.append(token)
+    if not variant:
+        return "", "", tokens
+    if pair_tokens and pair_tokens[0] == "exp":
+        pair_tokens = pair_tokens[1:]
+    return variant, "-".join(pair_tokens), base_tokens
+
+
+def _infer_module(
+    label_base: str,
+    experiment_tokens: list[str],
+    row: Mapping[str, Any],
+    variant: str,
+) -> str | None:
+    if label_base:
+        normalized = label_base.replace("-", "_").replace(" ", "_")
+        if normalized in _OPTIMIZATION_MODULE_ALIASES:
+            return _OPTIMIZATION_MODULE_ALIASES[normalized]
+        for token in reversed(_name_tokens(label_base)):
+            mapped = _OPTIMIZATION_MODULE_ALIASES.get(token)
+            if mapped:
+                return mapped
+        return normalized
+    for token in experiment_tokens:
+        mapped = _OPTIMIZATION_MODULE_ALIASES.get(token)
+        if mapped:
+            return mapped
+    meaningful = [
+        token
+        for token in experiment_tokens
+        if token not in _EXPERIMENT_STOP_TOKENS and not _STAGE_TOKEN_RE.fullmatch(token)
+    ]
+    if meaningful:
+        token = meaningful[0]
+        return _OPTIMIZATION_MODULE_ALIASES.get(token, token)
+    overlap = row.get("overlap_scheduling")
+    cuda_graph = row.get("cuda_graph_enabled")
+    if cuda_graph is not None and overlap is None:
+        return "cuda_graph"
+    if overlap is not None and cuda_graph is None:
+        return "overlap_scheduling"
+    if overlap is not None and cuda_graph is not None:
+        if variant == "off" and not bool(overlap):
+            return "overlap_scheduling"
+        if variant == "on" and bool(cuda_graph) and not bool(overlap):
+            return "cuda_graph"
+    return None
+
+
+def infer_optimization(row: Mapping[str, Any]) -> dict[str, Any] | None:
+    """从旧 run 的 label / experiment_id / engine 维度推断 optimization 元数据。"""
+    if row.get("optimization_module"):
+        return None
+    label = str(row.get("label") or "")
+    experiment_id = str(row.get("experiment_id") or "")
+    label_base, label_variant = _label_variant(label)
+    exp_variant, exp_pair, exp_base_tokens = _experiment_variant(experiment_id)
+    variant = str(row.get("optimization_variant") or "").strip().lower()
+    variant = variant or label_variant or exp_variant
+    if not variant:
+        # 没有 on/off 线索的普通 run 不做推断，避免误把默认 overlap_scheduling=on 当成优化记录
+        return None
+    semantic_tokens = [token for token in exp_base_tokens if token != "exp"]
+    module = _infer_module(label_base, semantic_tokens, row, variant)
+    if not module:
+        return None
+    pair_id = row.get("optimization_pair_id") or exp_pair or None
+    if not pair_id and experiment_id:
+        tokens = _name_tokens(experiment_id)
+        if tokens and tokens[0] == "exp":
+            tokens = tokens[1:]
+        pair_id = "-".join(tokens) or None
+    switch_key = row.get("optimization_switch_key")
+    switch_value = row.get("optimization_switch_value")
+    if not switch_key:
+        if module == "overlap_scheduling" and variant in _OPTIMIZATION_VARIANT_TOKENS:
+            switch_key = "disable_overlap_scheduling"
+            switch_value = variant == "off"
+        elif module == "cuda_graph" and variant in _OPTIMIZATION_VARIANT_TOKENS:
+            switch_key = "cuda_graph_enabled"
+            switch_value = variant == "on"
+    return normalize_optimization(
+        {
+            "module": module,
+            "variant": variant,
+            "pair_id": pair_id,
+            "switch": {"key": switch_key, "value": switch_value},
+        }
+    )
+
+
+def flatten_optimization(optimization: Mapping[str, Any] | None) -> dict[str, str | None]:
+    """把 optimization 字典展开为 SQLite/控制台使用的扁平字段。"""
+    if not isinstance(optimization, Mapping):
+        return {
+            "optimization_module": None,
+            "optimization_variant": None,
+            "optimization_pair_id": None,
+            "optimization_switch_key": None,
+            "optimization_switch_value": None,
+        }
+    switch = optimization.get("switch")
+    switch = switch if isinstance(switch, Mapping) else {}
+    value = switch.get("value")
+    if value is None:
+        value_text = None
+    elif isinstance(value, bool):
+        value_text = "true" if value else "false"
+    elif isinstance(value, (int, float)):
+        value_text = str(value)
+    elif isinstance(value, str):
+        value_text = value
+    else:
+        value_text = json.dumps(value, ensure_ascii=False)
+    return {
+        "optimization_module": optimization.get("module") or None,
+        "optimization_variant": optimization.get("variant") or None,
+        "optimization_pair_id": optimization.get("pair_id") or None,
+        "optimization_switch_key": switch.get("key") or None,
+        "optimization_switch_value": value_text,
+    }
 
 
 def parse_optimization_switch(text: str) -> dict[str, Any]:

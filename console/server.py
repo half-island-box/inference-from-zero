@@ -117,6 +117,9 @@ class ConsoleBackend:
     def get_record(self, run_id: str) -> dict[str, Any] | None:
         return self.catalog.get_artifact(run_id)
 
+    def get_request_prompt(self, run_id: str, index: int) -> dict[str, Any] | None:
+        return self.catalog.get_request_prompt(run_id, index)
+
     def delete_run(self, run_id: str) -> dict[str, Any] | None:
         return self.catalog.delete_run(run_id)
 
@@ -346,6 +349,15 @@ def create_app(bench_dir: str | Path = "out") -> FastAPI:
         if record is None:
             raise HTTPException(status_code=404, detail=f"run not found: {run_id}")
         return record
+
+    @app.get("/api/runs/{run_id}/requests/{index}/prompt")
+    def api_request_prompt(run_id: str, index: int) -> dict[str, Any]:
+        result = backend.get_request_prompt(run_id, index)
+        if result is None:
+            raise HTTPException(
+                status_code=404, detail=f"run or request not found: {run_id} #{index}"
+            )
+        return result
 
     @app.get("/api/runs/{run_id}/profile_trace")
     def api_profile_trace(run_id: str) -> FileResponse:

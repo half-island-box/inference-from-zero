@@ -665,6 +665,117 @@ pre.json-block {
   margin-top: 3px;
 }
 
+.tooltip.prompt-tooltip {
+  max-width: 460px;
+  min-width: 240px;
+}
+
+.tooltip .tt-prompt {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+  max-height: 220px;
+  overflow: hidden;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.modal-panel {
+  position: relative;
+  z-index: 1;
+  width: min(920px, 100%);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+}
+
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.modal-head h2 {
+  margin: 0 0 2px;
+  font-size: 16px;
+}
+
+.modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px;
+  overflow: auto;
+}
+
+.modal-section h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.modal .data-table {
+  white-space: normal;
+}
+
+.request-prompt-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.prompt-block {
+  margin: 0;
+  padding: 12px;
+  max-height: 44vh;
+  overflow: auto;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.prompt-block.itl-block {
+  max-height: 18vh;
+}
+
+.raw-json-details summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.raw-json-details pre {
+  margin-top: 8px;
+}
+
 .scroll-cell {
   max-width: 260px;
   overflow: hidden;
@@ -759,6 +870,11 @@ pre.json-block {
 /* 优化 on/off 配对面板 */
 .optimization-pairs {
   margin: 10px 0 14px;
+}
+
+#optimization-pairs-list {
+  max-height: 360px;
+  overflow-y: auto;
 }
 
 .optimization-pairs-head {

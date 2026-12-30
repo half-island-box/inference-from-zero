@@ -122,7 +122,12 @@ def _seed_store(root: Path) -> None:
             created_at="2026-12-20T12:03:00Z",
         )
     )
-    plain = _record("plain-run", module="", created_at="2026-12-20T12:04:00Z")
+    plain = _record(
+        "plain-run",
+        module="",
+        experiment_id="exp-plain",
+        created_at="2026-12-20T12:04:00Z",
+    )
     plain.optimization = None
     store.save(plain)
 
@@ -256,3 +261,129 @@ def test_frontend_optimization_filter_and_pair_assets() -> None:
     assert "compareRunPair" in js
     assert "optimizationCell" in js
     assert ".optimization-pairs" in styles
+
+
+def _legacy_record(
+    run_id: str,
+    *,
+    label: str,
+    experiment_id: str,
+    overlap: int | None,
+    cuda_graph: int | None,
+    created_at: str,
+) -> RunRecord:
+    record = _record(
+        run_id,
+        module="",
+        experiment_id=experiment_id,
+        created_at=created_at,
+        optimization=None,
+    )
+    record.meta.label = label
+    record.meta.mode = "serving"
+    record.engine["scheduler"]["overlap_scheduling"] = overlap
+    record.engine["cuda_graph"]["enabled"] = cuda_graph
+    return record
+
+
+def test_console_legacy_runs_inferred_optimization_and_pairs(tmp_path: Path) -> None:
+    store = RunStore(tmp_path / "bench")
+    store.save(
+        _legacy_record(
+            "legacy-overlap-off",
+            label="overlap-off",
+            experiment_id="exp-stage9-cs-off",
+            overlap=0,
+            cuda_graph=0,
+            created_at="2026-12-25T16:40:00Z",
+        )
+    )
+    store.save(
+        _legacy_record(
+            "legacy-overlap-on",
+            label="overlap-on",
+            experiment_id="exp-stage9-cs-on",
+            overlap=1,
+            cuda_graph=0,
+            created_at="2026-12-25T16:45:00Z",
+        )
+    )
+    store.save(
+        _legacy_record(
+            "legacy-graph-off",
+            label="graph-off",
+            experiment_id="exp-stage8-off-b32",
+            overlap=None,
+            cuda_graph=0,
+            created_at="2026-12-24T12:11:30Z",
+        )
+    )
+    store.save(
+        _legacy_record(
+            "legacy-graph-on",
+            label="graph-on",
+            experiment_id="exp-stage8-on-b32",
+            overlap=None,
+            cuda_graph=1,
+            created_at="2026-12-24T12:12:05Z",
+        )
+    )
+    client = TestClient(create_app(tmp_path))
+
+    rows = client.get("/api/runs", params={"optimization_module": "overlap_scheduling"}).json()
+    assert [row["run_id"] for row in rows] == ["legacy-overlap-on", "legacy-overlap-off"]
+    assert rows[0]["optimization_variant"] == "on"
+    assert rows[0]["optimization_pair_id"] == "stage9-cs"
+    assert rows[0]["optimization_inferred"] is True
+    assert rows[0]["optimization"]["module"] == "overlap_scheduling"
+
+    graph_rows = client.get("/api/runs", params={"optimization_module": "cuda_graph"}).json()
+    assert [row["run_id"] for row in graph_rows] == ["legacy-graph-on", "legacy-graph-off"]
+    assert graph_rows[0]["optimization_variant"] == "on"
+    assert graph_rows[0]["optimization_pair_id"] == "stage8-b32"
+    assert graph_rows[0]["optimization_switch_key"] == "cuda_graph_enabled"
+    assert graph_rows[0]["optimization_switch_value"] == "true"
+
+    off_rows = client.get(
+        "/api/runs",
+        params={"optimization_module": "overlap_scheduling", "optimization_variant": "off"},
+    ).json()
+    assert [row["run_id"] for row in off_rows] == ["legacy-overlap-off"]
+
+    detail = client.get("/api/runs/legacy-overlap-off").json()
+    assert detail["optimization"] == {
+        "module": "overlap_scheduling",
+        "variant": "off",
+        "pair_id": "stage9-cs",
+        "switch": {"key": "disable_overlap_scheduling", "value": True},
+    }
+    assert detail["optimization_inferred"] is True
+
+    pairs = client.get("/api/optimization_pairs").json()
+    assert pairs["total"] == 2
+    by_module = {pair["module"]: pair for pair in pairs["pairs"]}
+    overlap_pair = by_module["overlap_scheduling"]
+    assert overlap_pair["pair_id"] == "stage9-cs"
+    assert overlap_pair["inferred"] is True
+    assert overlap_pair["comparable"] is True
+    assert overlap_pair["suggested_baseline_run_id"] == "legacy-overlap-off"
+    assert overlap_pair["suggested_candidate_run_id"] == "legacy-overlap-on"
+    graph_pair = by_module["cuda_graph"]
+    assert graph_pair["pair_id"] == "stage8-b32"
+    assert graph_pair["suggested_baseline_run_id"] == "legacy-graph-off"
+    assert graph_pair["suggested_candidate_run_id"] == "legacy-graph-on"
+
+    # 普通 run 没有 on/off 线索时不应进入配对或优化筛选
+    plain = _legacy_record(
+        "plain-serve",
+        label="serving",
+        experiment_id="exp-plain",
+        overlap=1,
+        cuda_graph=0,
+        created_at="2026-12-23T12:00:00Z",
+    )
+    store.save(plain)
+    rows_all = client.get("/api/runs").json()
+    plain_row = next(row for row in rows_all if row["run_id"] == "plain-serve")
+    assert plain_row["optimization_module"] is None
+    assert plain_row["optimization_inferred"] is False

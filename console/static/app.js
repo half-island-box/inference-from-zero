@@ -23,6 +23,9 @@
     runsPageSize: 20,
     runsTotal: 0,
     selectedRunIds: [],
+    promptCache: new Map(),
+    hoveredRequestRow: null,
+    requestModalKey: null,
   };
 
   // ------------------------------------------------------------------ DOM 工具
@@ -178,6 +181,7 @@
       );
     });
     if (note) nodes.push(el("div", { className: "tt-note", text: note }));
+    tooltipEl.classList.remove("prompt-tooltip");
     tooltipEl.replaceChildren(...nodes);
     tooltipEl.classList.remove("hidden");
   }
@@ -195,6 +199,319 @@
 
   function hideTooltip() {
     tooltipEl.classList.add("hidden");
+    tooltipEl.classList.remove("prompt-tooltip");
+  }
+
+  // ------------------------------------------------------------------ 请求 Prompt（方案 A：按配置/产物还原）
+  function promptSourceLabel(source) {
+    if (source === "artifact") return "来源：产物内 prompt";
+    if (source === "derived") return "来源：按 run 配置还原";
+    if (source === "lazy") return "来源：按 run 配置按需还原";
+    if (source === "unavailable") return "来源：无法还原";
+    return "";
+  }
+
+  function promptInfoFromRecord(record) {
+    return {
+      source: record.prompt_source || "unavailable",
+      kind: record.prompt_kind || null,
+      prompt: null,
+      prompt_preview: record.prompt_preview,
+      prompt_chars: record.prompt_chars,
+      token_ids: null,
+      token_count: record.prompt_token_count,
+      reason: record.prompt_reason || null,
+    };
+  }
+
+  function promptInfoFromApi(data) {
+    return {
+      source: data.source || "unavailable",
+      kind: data.kind || null,
+      prompt: data.prompt,
+      prompt_preview: data.prompt_preview,
+      prompt_chars: data.prompt_chars,
+      token_ids: data.token_ids,
+      token_count: data.token_count,
+      reason: data.reason || null,
+    };
+  }
+
+  function promptPreviewText(info) {
+    if (info.source === "unavailable") {
+      return info.reason || "该 run 未保存 prompt，且无法按配置还原";
+    }
+    if (info.kind === "tokens") {
+      if (typeof info.prompt_preview === "string" && info.prompt_preview.length) {
+        return info.prompt_preview;
+      }
+      const ids = Array.isArray(info.token_ids) ? info.token_ids : [];
+      if (!ids.length) return "（无 token）";
+      const shown = ids.slice(0, 24).join(", ");
+      return `[${shown}${ids.length > 24 ? ", …" : ""}]`;
+    }
+    if (typeof info.prompt_preview === "string") {
+      return info.prompt_preview.length ? info.prompt_preview : "（空 prompt）";
+    }
+    if (typeof info.prompt === "string") {
+      const text = info.prompt;
+      return text.length ? text.slice(0, 200) + (text.length > 200 ? "…" : "") : "（空 prompt）";
+    }
+    return "（无 prompt 文本）";
+  }
+
+  function showRequestPromptLoading(record, pointer) {
+    tooltipEl.classList.add("prompt-tooltip");
+    tooltipEl.replaceChildren(
+      el("div", { className: "tt-title", text: `请求 #${record.index} · Prompt` }),
+      el("div", { className: "tt-prompt", text: "加载 prompt…" })
+    );
+    tooltipEl.classList.remove("hidden");
+    if (pointer) moveTooltip(pointer);
+  }
+
+  function showRequestPromptTooltip(record, info, pointer) {
+    const nodes = [
+      el("div", { className: "tt-title", text: `请求 #${record.index} · Prompt` }),
+      el("div", { className: "tt-prompt", text: promptPreviewText(info) }),
+    ];
+    const metaParts = [promptSourceLabel(info.source)];
+    if (info.source !== "unavailable") {
+      if (info.kind === "tokens" && isNum(info.token_count)) {
+        metaParts.push(`共 ${info.token_count} tokens`);
+      } else if (isNum(info.prompt_chars)) {
+        metaParts.push(`共 ${info.prompt_chars} 字符`);
+      }
+      metaParts.push("点击行查看完整详情");
+    }
+    nodes.push(el("div", { className: "tt-note", text: metaParts.filter(Boolean).join(" · ") }));
+    tooltipEl.classList.add("prompt-tooltip");
+    tooltipEl.replaceChildren(...nodes);
+    tooltipEl.classList.remove("hidden");
+    if (pointer) moveTooltip(pointer);
+  }
+
+  function promptCacheKey(runId, index) {
+    return `${runId}:${index}`;
+  }
+
+  function fetchRequestPrompt(runId, index) {
+    const key = promptCacheKey(runId, index);
+    if (state.promptCache.has(key)) return state.promptCache.get(key);
+    const pending = api(`/api/runs/${encodeURIComponent(runId)}/requests/${index}/prompt`)
+      .then((data) => promptInfoFromApi(data))
+      .catch((error) => ({
+        source: "unavailable",
+        kind: null,
+        prompt: null,
+        prompt_preview: null,
+        prompt_chars: null,
+        token_ids: null,
+        token_count: null,
+        reason: `加载 prompt 失败：${error.message}`,
+      }));
+    state.promptCache.set(key, pending);
+    return pending;
+  }
+
+  function bindRequestRow(row, record, runId) {
+    let pointer = null;
+    row.addEventListener("pointerenter", (event) => {
+      state.hoveredRequestRow = row;
+      pointer = { clientX: event.clientX, clientY: event.clientY };
+      const cached = state.promptCache.get(promptCacheKey(runId, record.index));
+      if (cached) {
+        showRequestPromptLoading(record, pointer);
+        Promise.resolve(cached).then((info) => {
+          if (state.hoveredRequestRow === row) showRequestPromptTooltip(record, info, pointer);
+        });
+        return;
+      }
+      const info = promptInfoFromRecord(record);
+      const hasImmediate =
+        info.source === "unavailable" ||
+        (info.source !== "lazy" && typeof info.prompt_preview === "string");
+      if (hasImmediate) {
+        showRequestPromptTooltip(record, info, pointer);
+        return;
+      }
+      showRequestPromptLoading(record, pointer);
+      fetchRequestPrompt(runId, record.index).then((result) => {
+        if (state.hoveredRequestRow === row) showRequestPromptTooltip(record, result, pointer);
+      });
+    });
+    row.addEventListener("pointermove", (event) => {
+      pointer = { clientX: event.clientX, clientY: event.clientY };
+      if (!tooltipEl.classList.contains("hidden")) moveTooltip(pointer);
+    });
+    row.addEventListener("pointerleave", () => {
+      if (state.hoveredRequestRow === row) state.hoveredRequestRow = null;
+      hideTooltip();
+    });
+    row.addEventListener("click", () => {
+      state.hoveredRequestRow = null;
+      hideTooltip();
+      openRequestModal(runId, record);
+    });
+    row.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        state.hoveredRequestRow = null;
+        hideTooltip();
+        openRequestModal(runId, record);
+      }
+    });
+  }
+
+  function renderPromptDetail(container, info) {
+    clear(container);
+    const sourceText = promptSourceLabel(info.source);
+    if (sourceText) container.appendChild(el("div", { className: "muted", text: sourceText }));
+    if (info.source === "unavailable") {
+      container.appendChild(
+        el("div", {
+          className: "notice",
+          text: info.reason || "该 run 未保存 prompt，且无法按配置还原",
+        })
+      );
+      return;
+    }
+    if (info.kind === "tokens") {
+      const ids = Array.isArray(info.token_ids) ? info.token_ids : [];
+      if (isNum(info.token_count)) {
+        container.appendChild(el("div", { className: "muted", text: `${info.token_count} tokens` }));
+      }
+      container.appendChild(
+        el("pre", {
+          className: "prompt-block",
+          text: ids.length ? ids.join(", ") : "（无 token）",
+        })
+      );
+      return;
+    }
+    const text =
+      typeof info.prompt === "string"
+        ? info.prompt
+        : typeof info.prompt_preview === "string"
+          ? info.prompt_preview
+          : null;
+    if (text === null) {
+      container.appendChild(el("div", { className: "notice", text: "没有可展示的 prompt 文本" }));
+      return;
+    }
+    container.appendChild(el("div", { className: "muted", text: `${text.length} 字符` }));
+    container.appendChild(
+      el("pre", { className: "prompt-block", text: text.length ? text : "（空 prompt）" })
+    );
+  }
+
+  function openRequestModal(runId, record) {
+    const modal = $("#request-modal");
+    if (!modal) return;
+    const key = promptCacheKey(runId, record.index);
+    state.requestModalKey = key;
+    $("#request-modal-title").textContent = `请求 #${record.index}`;
+    $("#request-modal-sub").textContent = [
+      `run: ${runId}`,
+      record.ok ? "成功" : "失败",
+      record.finish_reason ? `finish_reason: ${record.finish_reason}` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const body = $("#request-modal-body");
+    clear(body);
+
+    const itlValues = Array.isArray(record.itl_ms) ? record.itl_ms : [];
+    const numericItl = itlValues.filter((value) => isNum(value));
+    let itlMin = null;
+    let itlMax = null;
+    numericItl.forEach((value) => {
+      if (itlMin === null || value < itlMin) itlMin = value;
+      if (itlMax === null || value > itlMax) itlMax = value;
+    });
+    const metricRows = [
+      ["状态", record.ok ? "成功" : "失败"],
+      ["输入 tokens", formatCellInt(record.input_tokens)],
+      ["输出 tokens", formatCellInt(record.output_tokens)],
+      ["cached tokens", formatCellInt(record.cached_tokens)],
+      ["cache_phase", record.cache_phase || "—"],
+      ["TTFT", isNum(record.ttft_ms) ? `${record.ttft_ms.toFixed(2)} ms` : "—"],
+      ["ITL p50", numericItl.length ? `${median(numericItl).toFixed(2)} ms` : "—"],
+      [
+        "ITL min / max",
+        numericItl.length ? `${itlMin.toFixed(2)} / ${itlMax.toFixed(2)} ms` : "—",
+      ],
+      ["E2EL", isNum(record.latency_ms) ? `${record.latency_ms.toFixed(2)} ms` : "—"],
+      [
+        "start_s / end_s",
+        isNum(record.start_s) && isNum(record.end_s)
+          ? `${record.start_s.toFixed(3)} s / ${record.end_s.toFixed(3)} s`
+          : "—",
+      ],
+      ["finish_reason", record.finish_reason || "—"],
+      ["错误", record.error || "—"],
+    ];
+    body.appendChild(
+      el("div", { className: "modal-section" }, [
+        el("h3", { text: "请求指标" }),
+        el("div", { className: "table-wrap" }, [
+          el(
+            "table",
+            { className: "data-table request-metrics-table" },
+            [
+              el("thead", {}, el("tr", {}, ["字段", "值"].map((c) => el("th", { text: c })))),
+              el(
+                "tbody",
+                {},
+                metricRows.map(([label, value]) =>
+                  el("tr", {}, [el("td", { text: label }), el("td", { text: String(value) })])
+                )
+              ),
+            ]
+          ),
+        ]),
+      ])
+    );
+
+    const promptBody = el("div", { className: "request-prompt-detail" });
+    promptBody.appendChild(el("div", { className: "muted", text: "加载 prompt…" }));
+    body.appendChild(
+      el("div", { className: "modal-section" }, [el("h3", { text: "Prompt" }), promptBody])
+    );
+
+    if (numericItl.length) {
+      body.appendChild(
+        el("div", { className: "modal-section" }, [
+          el("h3", { text: `ITL 逐步耗时（${numericItl.length} 次）` }),
+          el("pre", {
+            className: "prompt-block itl-block",
+            text: numericItl.map((value) => value.toFixed(2)).join(", "),
+          }),
+        ])
+      );
+    }
+
+    body.appendChild(
+      el("details", { className: "raw-json-details" }, [
+        el("summary", { text: "原始请求记录 JSON" }),
+        el("pre", { className: "json-block", text: JSON.stringify(record, null, 2) }),
+      ])
+    );
+
+    modal.classList.remove("hidden");
+    fetchRequestPrompt(runId, record.index).then((info) => {
+      if (state.requestModalKey !== key || modal.classList.contains("hidden")) return;
+      renderPromptDetail(promptBody, info);
+    });
+  }
+
+  function closeRequestModal() {
+    const modal = $("#request-modal");
+    if (!modal) return;
+    modal.classList.add("hidden");
+    state.requestModalKey = null;
+    const body = $("#request-modal-body");
+    if (body) clear(body);
   }
 
   // ------------------------------------------------------------------ 通用图表工具
@@ -998,6 +1315,9 @@
     const variant = String(run.optimization_variant || "").toLowerCase();
     const badgeClass = variant === "on" ? "good" : variant === "off" ? "info" : "info";
     const nodes = [badge(optimizationSummary(run), badgeClass)];
+    if (run.optimization_inferred) {
+      nodes.push(el("span", { className: "tag", title: "由旧 run 的 label / experiment_id 推断", text: "推断" }));
+    }
     if (run.optimization_pair_id) {
       nodes.push(
         el("div", {
@@ -1144,10 +1464,12 @@
     compareButton.disabled = !pair.comparable;
     return el("div", { className: "optimization-pair-row" }, [
       el("div", { className: "optimization-pair-main" }, [
-        el("div", {
-          className: "optimization-pair-title",
-          text: `${pair.module}${pair.pair_id ? ` · pair ${pair.pair_id}` : ""}`,
-        }),
+        el("div", { className: "optimization-pair-title" }, [
+          `${pair.module}${pair.pair_id ? ` · pair ${pair.pair_id}` : ""}`,
+          pair.inferred
+            ? el("span", { className: "tag", title: "旧 run 推断元数据", text: "旧数据推断" })
+            : null,
+        ]),
         header ? el("div", { className: "muted", text: header }) : null,
         el("div", { className: "optimization-pair-variants" }, variantNodes),
       ]),
@@ -1789,7 +2111,7 @@
       ];
       container.appendChild(
         el("div", { className: "card" }, [
-          el("h2", { text: "优化模块" }),
+          el("h2", { text: run.optimization_inferred ? "优化模块（旧数据推断）" : "优化模块" }),
           el(
             "div",
             { className: "table-wrap" },
@@ -1962,11 +2284,13 @@
         "错误",
       ].map((column) => el("th", { text: column })))
     );
-    const tbody = el(
-      "tbody",
-      {},
-      shown.map((record) =>
-        el("tr", {}, [
+    const runId = (run.meta && run.meta.run_id) || state.currentRunId;
+    const tbody = el("tbody", {});
+    shown.forEach((record) => {
+      const row = el(
+        "tr",
+        { className: "clickable request-row", tabindex: "0" },
+        [
           el("td", { text: record.index }),
           el("td", {}, renderStatusBadge(record.ok)),
           el("td", { text: formatCellInt(record.input_tokens) }),
@@ -1978,16 +2302,18 @@
           el("td", { text: isNum(record.latency_ms) ? record.latency_ms.toFixed(1) : "—" }),
           el("td", { text: record.finish_reason || "—" }),
           el("td", { className: "scroll-cell", text: record.error || "" }),
-        ])
-      )
-    );
+        ]
+      );
+      bindRequestRow(row, record, runId);
+      tbody.appendChild(row);
+    });
     const table = el("div", { className: "table-wrap" }, [
       el("table", { className: "data-table" }, [thead, tbody]),
     ]);
     const note =
-      requests.length > shown.length
+      (requests.length > shown.length
         ? `仅显示前 ${shown.length} 条，共 ${requests.length} 条`
-        : `共 ${requests.length} 条请求`;
+        : `共 ${requests.length} 条请求`) + " · 悬停查看 prompt，点击行查看完整详情";
     container.appendChild(
       el("div", { className: "card" }, [
         el("h2", { text: "请求明细" }),
@@ -2003,6 +2329,10 @@
 
   async function openDetail(runId) {
     state.currentRunId = runId;
+    state.promptCache = new Map();
+    state.hoveredRequestRow = null;
+    state.requestModalKey = null;
+    closeRequestModal();
     showView("detail");
     const title = $("#detail-title");
     title.textContent = runId;
@@ -2904,6 +3234,11 @@
     if (view === "runs" && previousView === "compare") {
       resetRunSelection();
     }
+    if (view !== "detail") {
+      hideTooltip();
+      state.hoveredRequestRow = null;
+      closeRequestModal();
+    }
     state.currentView = view;
     if (view === "compare") {
       if (state.compareRuns.length === 0) loadCompareRuns();
@@ -3029,6 +3364,13 @@
     });
     $("#compare-run").addEventListener("click", runCompare);
     $("#theme-toggle").addEventListener("click", toggleTheme);
+    $("#request-modal-close").addEventListener("click", closeRequestModal);
+    $("#request-modal-backdrop").addEventListener("click", closeRequestModal);
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      const modal = $("#request-modal");
+      if (modal && !modal.classList.contains("hidden")) closeRequestModal();
+    });
   }
 
   function init() {

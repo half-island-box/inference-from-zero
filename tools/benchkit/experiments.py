@@ -11,6 +11,7 @@ from tools.benchkit import repeats
 from tools.benchkit.adapters import compare_artifacts
 from tools.benchkit.compare import RegressionThresholds
 from tools.benchkit.schema import RunRecord
+from tools.benchkit.spec import flatten_optimization, infer_optimization
 
 if TYPE_CHECKING:
     from tools.benchkit.store import RunStore
@@ -127,6 +128,18 @@ def list_experiments(store: RunStore) -> list[dict[str, Any]]:
         repeats_count = manifest.get("repeats") or max(
             (int(row.get("repeat_count") or 1) for row in exp_rows), default=1
         )
+        first_optimization = None
+        if first_record is not None:
+            scheduler = first_record.engine.get("scheduler") or {}
+            cuda_graph = first_record.engine.get("cuda_graph") or {}
+            first_optimization = first_record.optimization or infer_optimization(
+                {
+                    "label": first_record.meta.label,
+                    "experiment_id": first_record.experiment_id,
+                    "overlap_scheduling": scheduler.get("overlap_scheduling"),
+                    "cuda_graph_enabled": cuda_graph.get("enabled"),
+                }
+            )
         experiments.append(
             {
                 "experiment_id": experiment_id,
@@ -144,8 +157,7 @@ def list_experiments(store: RunStore) -> list[dict[str, Any]]:
                 "run_ids": run_ids,
                 "case_ids": case_ids,
                 "baseline_experiment_id": manifest.get("baseline_experiment_id"),
-                "optimization": manifest.get("optimization")
-                or (first_record.optimization if first_record is not None else None),
+                "optimization": manifest.get("optimization") or first_optimization,
                 "has_manifest": bool(manifest),
             }
         )
@@ -244,7 +256,16 @@ def _pair_run_row(row: Mapping[str, Any]) -> dict[str, Any]:
 def group_optimization_pairs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """把带 optimization 元数据的 run 按 module/pair_id/case 分组，并给出 on/off 建议。"""
     groups: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = {}
-    for row in rows:
+    for raw_row in rows:
+        row = dict(raw_row)
+        if row.get("optimization_module"):
+            row.setdefault("optimization_inferred", False)
+        else:
+            inferred = infer_optimization(raw_row)
+            if inferred is None:
+                continue
+            row.update(flatten_optimization(inferred))
+            row["optimization_inferred"] = True
         module = row.get("optimization_module")
         if not module:
             continue
@@ -312,6 +333,7 @@ def group_optimization_pairs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]
                     candidate_row.get("run_id") if candidate_row else None
                 ),
                 "comparable": bool(baseline_row and candidate_row),
+                "inferred": any(bool(row.get("optimization_inferred")) for row in groups[key]),
                 "run_ids": [str(row.get("run_id")) for row in groups[key]],
             }
         )

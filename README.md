@@ -418,11 +418,12 @@ P3 统一闭环：
 
 P4 Web 控制台：
 
-- `console/server.py`：只读 FastAPI 后端（`/api/health`、`/api/runs`、`/api/runs/{run_id}`、`/api/compare`）与静态前端服务，默认绑定 `127.0.0.1:8000`；
+- `console/server.py`：只读 FastAPI 后端（`/api/health`、`/api/runs`、`/api/runs/{run_id}`、`/api/runs/{run_id}/requests/{index}/prompt`、`/api/compare`）与静态前端服务，默认绑定 `127.0.0.1:8000`；
 - `console/static/`：原生 JS + SVG 单页（Runs 列表过滤与分页 / Run 详情 KPI 与图表 / Compare 对比视图，Compare 同样支持模型/Label/Mode/来源/类型/Tag/Commit 筛选，仅展示可比较的 candidate，并展示两份数据的模型/Label/Mode/来源/类型差异与统计口径差异），零外部依赖、浅色与深色主题；
   - Runs 支持服务端分页（`page` + `per_page`，响应头 `X-Total-Count`）与删除按钮（仅 `bench_store` 记录，`DELETE /api/runs/{run_id}` 同时清理产物目录、experiment manifest 与 case aggregate；legacy JSON 只读返回 403）；
   - Run 详情展示正确性输出明细（`correctness_outputs`）与 profiler trace 下载（`/api/runs/{run_id}/profile_trace`）；实验聚合对比支持“单 Run / 实验聚合”切换与可点击 repeat run 链接；one_batch 指标有专用 KPI/图表；
-  - 优化模块元数据：runner 支持 `--optimization-module` / `--optimization-variant` / `--optimization-pair-id`（别名 `--ablation-id`）/ `--optimization-switch KEY=VALUE`，写入 `RunRecord.optimization` 与 SQLite 列；控制台 Runs/Compare 新增“优化模块 / 优化变体 / 配对组”筛选，Runs 页提供“优化 on/off 配对”面板（`/api/optimization_pairs`），按 module/pair_id/case 自动分组并一键对比 off vs on；
+  - 请求明细支持悬停查看 prompt 预览、点击行打开完整请求详情（完整 prompt / token ids、指标与 ITL 逐步耗时）；方案 A 只读还原不落库：bench_store 按 `config.bench` 确定性重建（`exact_input` 悬停/点击时懒加载 tokenizer），legacy 产物优先读 `cases[index].prompt`，offline 返回 token ids，无法还原时展示原因；
+  - 优化模块元数据：runner 支持 `--optimization-module` / `--optimization-variant` / `--optimization-pair-id`（别名 `--ablation-id`）/ `--optimization-switch KEY=VALUE`，写入 `RunRecord.optimization` 与 SQLite 列；控制台 Runs/Compare 新增“优化模块 / 优化变体 / 配对组”筛选，Runs 页提供“优化 on/off 配对”面板（`/api/optimization_pairs`），按 module/pair_id/case 自动分组并一键对比 off vs on；旧 run 无显式元数据时会从 `label`（如 `overlap-off`/`graph-on`）、`experiment_id`（如 `exp-stage9-cs-off`）及引擎维度只读推断并标记“旧数据推断”，无需迁移旧 SQLite；
 - Legacy JSON 只读适配：`tools/benchkit/adapters.py` + `console/catalog.py` 自动识别 `out/bench/*_hf.json` 与 `out/*/model/golden.json`（golden 仅正确性、paged decode_only、continuous 全 timing 推导标注），支持来源/类型过滤、Cases 明细与 token 级正确性对比；`logits.npz` 仅显示文件大小不加载。
 - Schema v2（`tools/benchkit/spec.py`）：RunRecord 记录工作量形态（scenario/并发/长度/共享前缀/cache_state）、注意力后端、KV Cache 管理与容量、显存预算/headroom、调度器模式/策略、并行方式、模型/KV 量化、CUDA Graph、实验 `experiment_id/case_id/sweep_axis`；内置 `interactive / long_context / concurrency_sweep / prefix_cache` profile；服务端新增 `/api/engine`、`/stats` 扩展、`--sched-policy`、请求级 `cached_prompt_tokens`；指标新增 p95、prompt/prefill 吞吐、KV 峰值利用率、显存 headroom、冷/热前缀 TTFT。控制台 Runs/Compare 按引擎组件分组筛选与差异展示，并在工作负载/模型不一致时给出公平性提示。详见 [docs/bench-engine-dimensions-plan.zh-CN.md](docs/bench-engine-dimensions-plan.zh-CN.md)。
 - GPU 验证工具补齐（详见 [docs/gpu-validation-workflow.zh-CN.md](docs/gpu-validation-workflow.zh-CN.md)）：
@@ -492,7 +493,8 @@ pytest tests/test_bench_schema.py tests/test_bench_aggregate.py \
        tests/test_scheduler_profiler.py tests/test_console_experiments.py \
        tests/test_bench_optimization.py tests/test_console_optimization.py \
        tests/test_console_pagination_delete.py \
-       tests/test_console_api.py tests/test_console_adapters.py -q
+       tests/test_console_api.py tests/test_console_adapters.py \
+       tests/test_console_prompts.py -q
 ```
 
 ## 采样语义（后续所有阶段复用）
@@ -582,6 +584,7 @@ tests/
   test_bench_offline.py  # P3 离线引擎基准适配（CPU 小模型）
   test_bench_runner.py   # P3 统一 runner 端到端（CPU 假服务/子进程）
   test_console_api.py    # P4 控制台 API / 静态资源 / 前端 DOM 与语法（CPU）
+  test_console_prompts.py # 控制台请求 prompt 还原（方案 A）与悬停/详情交互资源（CPU）
   test_console_adapters.py # P4 legacy JSON 只读适配与正确性对比（CPU）
 console/
   server.py              # P4 只读 FastAPI 后端（v2 维度筛选 + 组件差异）
